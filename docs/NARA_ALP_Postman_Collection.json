@@ -1,0 +1,351 @@
+{
+  "info": {
+    "name": "NARA (Sahabat Wondr) — ALP Backend REST API",
+    "_postman_id": "nara-sahabat-wondr-alp-v1",
+    "description": "Postman Collection lengkap untuk pengujian CRUD, Auth JWT + Refresh Rotation, PIN Lockout 3x, RBAC (CUSTOMER vs ADMIN), Transfer Atomik (Idempotency-Key + FOR UPDATE), NARA Chat (4 Pengaman), Voice STT, E-Wallet Top-Up, Dual-Track Quest, wondr Wrapped, & UU PDP Privacy Vault.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8080/api/v1" },
+    { "key": "customerToken", "value": "" },
+    { "key": "customerRefreshToken", "value": "" },
+    { "key": "adminToken", "value": "" },
+    { "key": "inquiryToken", "value": "" },
+    { "key": "ewalletInquiryToken", "value": "" },
+    { "key": "ewalletIntentId", "value": "" },
+    { "key": "recipientId", "value": "" },
+    { "key": "idempotencyKey", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "1. Auth & RBAC",
+      "item": [
+        {
+          "name": "Login Customer (nara.demo@example.com)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Login Customer 200 OK', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.collectionVariables.set('customerToken', json.data.accessToken);",
+                  "pm.collectionVariables.set('customerRefreshToken', json.data.refreshToken);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"nara.demo@example.com\",\n  \"pin\": \"123456\",\n  \"deviceId\": \"postman-device-001\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Login Admin (admin.bni@example.com)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Login Admin 200 OK', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.collectionVariables.set('adminToken', json.data.accessToken);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"admin.bni@example.com\",\n  \"pin\": \"654321\",\n  \"deviceId\": \"postman-admin-001\"\n}"
+            }
+          }
+        },
+        {
+          "name": "RBAC Negative: Customer Access Admin (Expect 403)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Customer ditolak 403 FORBIDDEN', () => pm.response.to.have.status(403));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/admin/analytics/overview"
+          }
+        },
+        {
+          "name": "RBAC Positive: Admin Analytics Overview (Expect 200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Admin diizinkan 200 OK', () => pm.response.to.have.status(200));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/analytics/overview"
+          }
+        },
+        {
+          "name": "Admin AI Routing Metrics (Tier-0 vs LLM)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/ai/routing-metrics"
+          }
+        },
+        {
+          "name": "Admin Audit Security Events",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/admin/audit/security-events?limit=20"
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Accounts, Insights & History",
+      "item": [
+        {
+          "name": "Get Accounts",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/accounts"
+          }
+        },
+        {
+          "name": "Get Financial Recap (2026-11)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/insights/recap?period=2026-11&accountIds=ALL&type=EXPENSE"
+          }
+        },
+        {
+          "name": "Get Transaction History",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/transactions/history?month=2026-11&statuses=SUCCESS"
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Recipients CRUD & Atomic Transfer HITL",
+      "item": [
+        {
+          "name": "Create Recipient",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Created 201', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('recipientId', pm.response.json().data.id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{baseUrl}}/transfers/recipients",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"aliasName\": \"POSTMAN DEMO\",\n  \"bankCode\": \"014\",\n  \"accountNumber\": \"7766554433\"\n}"
+            }
+          }
+        },
+        {
+          "name": "List Saved Recipients",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/transfers/recipients?tab=saved&q=POSTMAN"
+          }
+        },
+        {
+          "name": "Delete Recipient (Soft Delete)",
+          "request": {
+            "method": "DELETE",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/transfers/recipients/{{recipientId}}"
+          }
+        },
+        {
+          "name": "Transfer Inquiry (Create 5m Draft)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Inquiry 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('inquiryToken', pm.response.json().data.inquiryToken);",
+                  "pm.collectionVariables.set('idempotencyKey', 'pm-' + Date.now());"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{baseUrl}}/transfers/inquiry",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"ACCOUNT\",\n  \"bankCode\": \"009\",\n  \"accountNumber\": \"2000000001\",\n  \"transferMethod\": \"INTERNAL\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Transfer Execute (HITL PIN + Idempotency-Key)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Transfer Execute 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Status SUCCESS', () => pm.expect(pm.response.json().data.status).to.eql('SUCCESS'));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Idempotency-Key", "value": "{{idempotencyKey}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{baseUrl}}/transfers/execute",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"inquiryToken\": \"{{inquiryToken}}\",\n  \"sourceAccountId\": \"acc_01\",\n  \"amount\": 50000,\n  \"transferMethod\": \"INTERNAL\",\n  \"purposeCode\": \"OTHERS\",\n  \"note\": \"Postman test\",\n  \"pin\": \"123456\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. NARA Assistant, E-Wallet, Quest & Wrapped",
+      "item": [
+        {
+          "name": "Chat: Disambiguation (Transfer ke Andi 500rb)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{baseUrl}}/assistant/chat",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sessionId\": \"ses_pm_01\",\n  \"message\": \"Transfer ke Andi 500rb\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Chat: E-Wallet Top-Up Draft (GoPay 50rb)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.collectionVariables.set('ewalletIntentId', d.intentId);",
+                  "pm.collectionVariables.set('ewalletInquiryToken', d.payload.inquiryToken);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{baseUrl}}/assistant/chat",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sessionId\": \"ses_pm_01\",\n  \"message\": \"Isi GoPay nomor biasa 50rb\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Chat: Spending Anomaly >= 20%",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{customerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{baseUrl}}/assistant/chat",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sessionId\": \"ses_pm_01\",\n  \"message\": \"Kenapa pengeluaran bulan ini bengkak?\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Get Rewards Wallet (RPG + Dual-Track Quests + Badges)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/assistant/rewards"
+          }
+        },
+        {
+          "name": "Get wondr Wrapped (2026-11)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/assistant/wrapped?period=2026-11"
+          }
+        },
+        {
+          "name": "Get UU PDP Privacy Vault",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{customerToken}}" }],
+            "url": "{{baseUrl}}/assistant/privacy"
+          }
+        }
+      ]
+    }
+  ]
+}

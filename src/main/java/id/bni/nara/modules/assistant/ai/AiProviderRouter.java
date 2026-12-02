@@ -1,0 +1,55 @@
+package id.bni.nara.modules.assistant.ai;
+
+import id.bni.nara.config.AiProviderProperties;
+import org.springframework.stereotype.Service;
+
+import java.util.Optional;
+
+@Service
+public class AiProviderRouter {
+
+    private final AiProviderProperties props;
+    private final OpenAiCompatibleAiProvider openAiCompatible;
+    private final GeminiNativeAiProvider geminiNative;
+    private final DisabledAiProvider disabled;
+
+    public AiProviderRouter(
+            AiProviderProperties props,
+            OpenAiCompatibleAiProvider openAiCompatible,
+            GeminiNativeAiProvider geminiNative,
+            DisabledAiProvider disabled
+    ) {
+        this.props = props;
+        this.openAiCompatible = openAiCompatible;
+        this.geminiNative = geminiNative;
+        this.disabled = disabled;
+    }
+
+    public LlmNluProvider activeLlmProvider() {
+        String p = props.provider() == null ? "disabled" : props.provider().trim().toLowerCase();
+        return switch (p) {
+            case "openai-compatible" -> openAiCompatible.isEnabled() ? openAiCompatible : disabled;
+            case "gemini" -> geminiNative.isEnabled() ? geminiNative : disabled;
+            default -> disabled;
+        };
+    }
+
+    public VoiceSttProvider activeSttProvider() {
+        String p = (props.stt() != null && props.stt().provider() != null && !props.stt().provider().isBlank())
+                ? props.stt().provider().trim().toLowerCase()
+                : (props.provider() == null ? "disabled" : props.provider().trim().toLowerCase());
+        return switch (p) {
+            case "openai-compatible" -> openAiCompatible.isSttEnabled() ? openAiCompatible : disabled;
+            case "gemini" -> geminiNative.isSttEnabled() ? geminiNative : disabled;
+            default -> disabled;
+        };
+    }
+
+    public Optional<ExtractedNluIntent> extractFallbackIntent(String message) {
+        return activeLlmProvider().extractIntent(message);
+    }
+
+    public String transcribeAudio(byte[] audioBytes, String filename, String contentType) {
+        return activeSttProvider().transcribe(audioBytes, filename, contentType);
+    }
+}

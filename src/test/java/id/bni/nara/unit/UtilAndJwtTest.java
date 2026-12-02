@@ -1,0 +1,47 @@
+package id.bni.nara.unit;
+
+import id.bni.nara.common.api.ApiException;
+import id.bni.nara.common.api.ErrorCode;
+import id.bni.nara.common.security.JwtService;
+import id.bni.nara.common.util.AccountMaskingUtil;
+import id.bni.nara.common.util.IdrFormatter;
+import id.bni.nara.config.PiiRedactionLoggingFilter;
+import id.bni.nara.config.SecurityProperties;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class UtilAndJwtTest {
+
+    @Test
+    void jwtSignsAndVerifiesClaimsAndDetectsInvalidTokens() {
+        var props = new SecurityProperties("super-secret-jwt-key-minimum-32-chars", 900, 7, "");
+        var jwtService = new JwtService(props);
+
+        String token = jwtService.issueAccessToken("usr_01", "nara.demo@example.com", "CUSTOMER", "ses_01");
+        var principal = jwtService.parseAccessToken(token);
+
+        assertThat(principal.userId()).isEqualTo("usr_01");
+        assertThat(principal.role()).isEqualTo("CUSTOMER");
+        assertThat(principal.sessionId()).isEqualTo("ses_01");
+
+        assertThatThrownBy(() -> jwtService.parseAccessToken("tampered.jwt.token"))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).getCode())
+                .isEqualTo(ErrorCode.UNAUTHORIZED);
+    }
+
+    @Test
+    void formatsIdrMasksAccountsAndRedactsSensitiveFields() {
+        assertThat(IdrFormatter.formatIdr(500_000L)).isEqualTo("Rp500.000");
+        assertThat(IdrFormatter.formatIdr(-1_500_000L)).isEqualTo("-Rp1.500.000");
+        assertThat(AccountMaskingUtil.maskAccountNumber("1000000001")).isEqualTo("******001");
+        assertThat(AccountMaskingUtil.last4Digits("880011223344")).isEqualTo("3344");
+        assertThat(AccountMaskingUtil.extractInitials("Siti Rahmawati")).isEqualTo("SR");
+
+        String raw = "{\"identifier\":\"nara\",\"pin\":\"123456\",\"refreshToken\":\"abc\"}";
+        String redacted = PiiRedactionLoggingFilter.redact(raw);
+        assertThat(redacted).doesNotContain("123456").doesNotContain("\"abc\"").contains("[REDACTED]");
+    }
+}
