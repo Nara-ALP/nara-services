@@ -46,3 +46,11 @@ Thumbs.db
 
 # Local AI Agent Skills (not part of backend project)
 skills/
+
+# Tier-1 BERT NLU Training & ONNX Binary Artifacts
+nlp-training/.venv/
+nlp-training/data/
+models/**/*.onnx
+models/**/*.onnx.data
+models/**/model*.bin
+models/**/model*.safetensors

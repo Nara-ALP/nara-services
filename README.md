@@ -73,3 +73,4 @@ Cukup ubah environment variable di `.env`:
 - **OpenAI / Groq / OpenRouter / Ollama:** tetap gunakan `NARA_AI_PROVIDER=openai-compatible`, lalu ubah `NARA_AI_BASE_URL`, `NARA_AI_API_KEY`, dan nama model.
 - **Google Gemini Native:** ubah `NARA_AI_PROVIDER=gemini`, `NARA_AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta`, `NARA_AI_CHAT_MODEL=gemini-2.5-flash`.
 - **Mode Offline / Nonaktif:** `NARA_AI_PROVIDER=disabled`.
+- **Arsitektur Target *(Planned — lihat [06_BACKEND_TSD.md](../docs/06_BACKEND_TSD.md))*:** `NARA_AI_PROVIDER=onnx-local` untuk menjalankan model klasifikasi intent **IndoBERT/MiniLM ONNX INT8 + `OUT_OF_SCOPE` Guardrail** langsung di dalam JVM (`Rp0` biaya token).
