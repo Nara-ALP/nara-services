@@ -18,6 +18,9 @@ uv sync --python 3.13
 
 # 2. Validasi dataset & buat stratified split 80/20 (Fase 6A)
 uv run prepare_dataset.py
+
+# 3. Fine-tuning BERT, evaluasi metrik ONNX, & export INT8 ke ../models/nara-intent-onnx/ (Fase 6B)
+uv run train_and_export_onnx.py
 ```
 
-*(Skrip `train_and_export_onnx.py` akan ditambahkan pada **Fase 6B**.)*
+Artefak output disimpan di `nara-backend/models/nara-intent-onnx/` (`model.quant.onnx`, `tokenizer.json`, `labels.json`, `eval_report.json`). File biner `*.onnx` di-gitignore secara otomatis agar repositori tetap ringan.

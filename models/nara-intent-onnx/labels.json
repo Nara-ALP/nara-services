@@ -1,0 +1,29 @@
+{
+  "modelName": "indobenchmark/indobert-base-p1",
+  "onnxFile": "model.quant.onnx",
+  "tokenizerFile": "tokenizer.json",
+  "maxLength": 64,
+  "inputNames": [
+    "input_ids",
+    "attention_mask",
+    "token_type_ids"
+  ],
+  "confidenceThreshold": 0.78,
+  "marginThreshold": 0.25,
+  "id2label": {
+    "0": "TRANSFER",
+    "1": "TOPUP_EWALLET",
+    "2": "MUTATION_QUERY",
+    "3": "SPENDING_ANOMALY",
+    "4": "QUEST_PROGRESS",
+    "5": "OUT_OF_SCOPE"
+  },
+  "labels": [
+    "TRANSFER",
+    "TOPUP_EWALLET",
+    "MUTATION_QUERY",
+    "SPENDING_ANOMALY",
+    "QUEST_PROGRESS",
+    "OUT_OF_SCOPE"
+  ]
+}
