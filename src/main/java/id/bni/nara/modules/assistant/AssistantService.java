@@ -18,6 +18,9 @@ import id.bni.nara.modules.accounts.EwalletAccountRepository;
 import id.bni.nara.modules.assistant.AssistantDtos.*;
 import id.bni.nara.modules.assistant.ai.AiProviderRouter;
 import id.bni.nara.modules.assistant.ai.ExtractedNluIntent;
+import id.bni.nara.modules.assistant.ai.LlmNluProvider;
+import id.bni.nara.modules.assistant.ai.PromptGuardrail;
+import id.bni.nara.modules.assistant.parser.RecipientSlotResolver;
 import id.bni.nara.modules.assistant.parser.Tier0IndonesianParser;
 import id.bni.nara.modules.assistant.parser.Tier0IndonesianParser.ParsedAction;
 import id.bni.nara.modules.assistant.parser.Tier0IndonesianParser.ParsedMutationCriteria;
@@ -49,11 +52,15 @@ import java.util.*;
 public class AssistantService {
 
     private static final int DRAFT_TTL_MINUTES = 5;
+    private static final String OUT_OF_SCOPE_REPLY =
+            "Maaf, pertanyaan tersebut berada di luar layanan perbankan NARA. "
+                    + "Saya bisa membantu transfer, isi e-wallet, cek mutasi, deteksi pengeluaran boros, atau progres Quest harianmu.";
 
     private final JdbcTemplate jdbcTemplate;
     private final AccountRepository accountRepository;
     private final EwalletAccountRepository ewalletRepository;
     private final Tier0IndonesianParser tier0Parser;
+    private final RecipientSlotResolver recipientSlotResolver;
     private final AiProviderRouter aiProviderRouter;
     private final TransfersService transfersService;
     private final PinVerificationService pinVerificationService;
@@ -68,6 +75,7 @@ public class AssistantService {
             AccountRepository accountRepository,
             EwalletAccountRepository ewalletRepository,
             Tier0IndonesianParser tier0Parser,
+            RecipientSlotResolver recipientSlotResolver,
             AiProviderRouter aiProviderRouter,
             TransfersService transfersService,
             PinVerificationService pinVerificationService,
@@ -81,6 +89,7 @@ public class AssistantService {
         this.accountRepository = accountRepository;
         this.ewalletRepository = ewalletRepository;
         this.tier0Parser = tier0Parser;
+        this.recipientSlotResolver = recipientSlotResolver;
         this.aiProviderRouter = aiProviderRouter;
         this.transfersService = transfersService;
         this.pinVerificationService = pinVerificationService;
@@ -95,36 +104,65 @@ public class AssistantService {
     public AssistantChatResponse chat(String userId, AssistantChatRequest req, String inputChannel) {
         long startNs = System.nanoTime();
         String message = req.message().trim();
-        Tier0Result t0 = tier0Parser.parse(message);
 
         String routingTier = "TIER_0_GATEWAY";
         String modelVersion = "tier0-regex-v1";
-        ParsedAction resolvedAction = t0.action();
-        Long resolvedAmount = t0.amount();
-        String recipientAlias = t0.recipientAlias();
-        String ewalletProvider = t0.ewalletProvider();
-        String ewalletHint = t0.ewalletHint();
-        ParsedMutationCriteria mutCriteria = t0.mutationCriteria();
+        ParsedAction resolvedAction = ParsedAction.UNKNOWN;
+        Long resolvedAmount = null;
+        String recipientAlias = null;
+        String ewalletProvider = null;
+        String ewalletHint = null;
+        ParsedMutationCriteria mutCriteria = null;
+        boolean outOfScopeDetected = false;
 
-        // Layer 3 Pluggable LLM fallback only when Tier-0 cannot classify cleanly
-        if (resolvedAction == ParsedAction.UNKNOWN) {
-            Optional<ExtractedNluIntent> llmOpt = aiProviderRouter.extractFallbackIntent(message);
-            if (llmOpt.isPresent() && llmOpt.get().confidence() >= 0.45) {
-                ExtractedNluIntent llm = llmOpt.get();
-                routingTier = "TIER_2_LLM";
-                modelVersion = aiProviderRouter.activeLlmProvider().providerId();
-                resolvedAction = mapLlmAction(llm.action());
-                if (resolvedAmount == null && llm.amount() != null && llm.amount() > 0) {
-                    resolvedAmount = llm.amount();
-                }
-                if (recipientAlias == null) recipientAlias = llm.recipientAlias();
-                if (ewalletProvider == null) ewalletProvider = llm.ewalletProvider();
-                if (ewalletHint == null) ewalletHint = llm.ewalletHint();
-                if (resolvedAction == ParsedAction.MUTATION_QUERY && mutCriteria == null) {
-                    String p = llm.period() != null ? llm.period() : WibTimeUtil.currentPeriodYm();
-                    String catName = llm.categoryCode() != null ? CategoryMetaCatalog.get(llm.categoryCode()).name() : "Semua Pengeluaran";
-                    mutCriteria = new ParsedMutationCriteria(p, WibTimeUtil.formatMonthLabel(p),
-                            llm.categoryCode(), catName, llm.keywordFilter(), "SALARY".equals(llm.categoryCode()));
+        // Guardrail Layer 1: block gibberish & prompt-injection/override before Tier-0 regex or ONNX runs
+        if (PromptGuardrail.checkPreFilterRejection(message).isPresent()) {
+            routingTier = "TIER_1_SLM";
+            modelVersion = "guardrail-pre-v1";
+            outOfScopeDetected = true;
+        } else {
+            Tier0Result t0 = tier0Parser.parse(message);
+            resolvedAction = t0.action();
+            resolvedAmount = t0.amount();
+            recipientAlias = t0.recipientAlias();
+            ewalletProvider = t0.ewalletProvider();
+            ewalletHint = t0.ewalletHint();
+            mutCriteria = t0.mutationCriteria();
+
+            // Tier-1 Local ONNX BERT (default) or Tier-2 Cloud LLM fallback when Tier-0 returns UNKNOWN
+            if (resolvedAction == ParsedAction.UNKNOWN) {
+                LlmNluProvider activeProvider = aiProviderRouter.activeLlmProvider();
+                Optional<ExtractedNluIntent> nluOpt = activeProvider.extractIntent(message);
+                if (nluOpt.isPresent()) {
+                    ExtractedNluIntent nlu = nluOpt.get();
+                    boolean isTier1Slm = "onnx-bert-v1".equals(activeProvider.providerId());
+                    if ("OUT_OF_SCOPE".equalsIgnoreCase(nlu.action())) {
+                        routingTier = isTier1Slm ? "TIER_1_SLM" : "TIER_2_LLM";
+                        modelVersion = activeProvider.providerId();
+                        outOfScopeDetected = true;
+                    } else if (nlu.confidence() >= 0.45) {
+                        routingTier = isTier1Slm ? "TIER_1_SLM" : "TIER_2_LLM";
+                        modelVersion = activeProvider.providerId();
+                        resolvedAction = mapLlmAction(nlu.action());
+                        if (resolvedAmount == null && nlu.amount() != null && nlu.amount() > 0) {
+                            resolvedAmount = nlu.amount();
+                        }
+                        if (recipientAlias == null) recipientAlias = nlu.recipientAlias();
+                        if (ewalletProvider == null) ewalletProvider = nlu.ewalletProvider();
+                        if (ewalletHint == null) ewalletHint = nlu.ewalletHint();
+                        if (resolvedAction == ParsedAction.TRANSFER
+                                && (recipientAlias == null || recipientAlias.isBlank())) {
+                            recipientAlias = recipientSlotResolver.resolveAliasForUser(userId, message).orElse(null);
+                        }
+                        if (resolvedAction == ParsedAction.MUTATION_QUERY && mutCriteria == null) {
+                            String p = nlu.period() != null ? nlu.period() : WibTimeUtil.currentPeriodYm();
+                            String catName = nlu.categoryCode() != null
+                                    ? CategoryMetaCatalog.get(nlu.categoryCode()).name()
+                                    : "Semua Pengeluaran";
+                            mutCriteria = new ParsedMutationCriteria(p, WibTimeUtil.formatMonthLabel(p),
+                                    nlu.categoryCode(), catName, nlu.keywordFilter(), "SALARY".equals(nlu.categoryCode()));
+                        }
+                    }
                 }
             }
         }
@@ -144,19 +182,21 @@ public class AssistantService {
         };
 
         boolean[] alreadyLogged = {false};
-        AssistantChatResponse response = switch (resolvedAction) {
-            case TRANSFER -> handleTransferIntent(userId, intentId, req, recipientAlias, resolvedAmount, persistIntentNow, alreadyLogged);
-            case TOPUP_EWALLET -> handleTopupEwalletIntent(userId, intentId, req, ewalletProvider, ewalletHint, resolvedAmount, persistIntentNow, alreadyLogged);
-            case MUTATION_QUERY -> handleMutationQuery(userId, intentId, mutCriteria);
-            case SPENDING_ANOMALY -> handleSpendingAnomaly(userId, intentId);
-            case QUEST_PROGRESS -> handleQuestProgress(userId, intentId);
-            case SPLIT_BILL -> new AssistantChatResponse(intentId, "GENERAL_HELP",
-                    "Split Bill hadir sebagai fitur prototype tambahan; untuk MVP NARA saat ini fokus pada Transfer, Top-Up E-Wallet, Mutasi, Anomali, & Quest.", null);
-            case RECURRING -> new AssistantChatResponse(intentId, "GENERAL_HELP",
-                    "Penjadwalan rutin otomatis masih dalam tahap konsep; kamu bisa langsung kirim transfer sekarang lewat chat atau suara dengan aman (wajib Konfirmasi + PIN).", null);
-            case UNKNOWN -> new AssistantChatResponse(intentId, "GENERAL_HELP",
-                    "Aku bisa bantu siapkan draf transfer (mis. \"Transfer ke Siti 200rb\"), isi GoPay/OVO, cek mutasi pengeluaran, deteksi lonjakan >= 20%, atau cek Quest harianmu!", null);
-        };
+        AssistantChatResponse response = outOfScopeDetected
+                ? new AssistantChatResponse(intentId, "OUT_OF_SCOPE", OUT_OF_SCOPE_REPLY, null)
+                : switch (resolvedAction) {
+                    case TRANSFER -> handleTransferIntent(userId, intentId, req, recipientAlias, resolvedAmount, persistIntentNow, alreadyLogged);
+                    case TOPUP_EWALLET -> handleTopupEwalletIntent(userId, intentId, req, ewalletProvider, ewalletHint, resolvedAmount, persistIntentNow, alreadyLogged);
+                    case MUTATION_QUERY -> handleMutationQuery(userId, intentId, mutCriteria);
+                    case SPENDING_ANOMALY -> handleSpendingAnomaly(userId, intentId);
+                    case QUEST_PROGRESS -> handleQuestProgress(userId, intentId);
+                    case SPLIT_BILL -> new AssistantChatResponse(intentId, "GENERAL_HELP",
+                            "Split Bill hadir sebagai fitur prototype tambahan; untuk MVP NARA saat ini fokus pada Transfer, Top-Up E-Wallet, Mutasi, Anomali, & Quest.", null);
+                    case RECURRING -> new AssistantChatResponse(intentId, "GENERAL_HELP",
+                            "Penjadwalan rutin otomatis masih dalam tahap konsep; kamu bisa langsung kirim transfer sekarang lewat chat atau suara dengan aman (wajib Konfirmasi + PIN).", null);
+                    case UNKNOWN -> new AssistantChatResponse(intentId, "GENERAL_HELP",
+                            "Aku bisa bantu siapkan draf transfer (mis. \"Transfer ke Siti 200rb\"), isi GoPay/OVO, cek mutasi pengeluaran, deteksi lonjakan >= 20%, atau cek Quest harianmu!", null);
+                };
 
         if (!alreadyLogged[0]) {
             long latencyMs = Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);

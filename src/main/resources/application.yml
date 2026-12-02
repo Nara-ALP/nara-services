@@ -56,13 +56,20 @@ nara:
   fees:
     ewallet-topup: ${NARA_EWALLET_ADMIN_FEE:1500}
   ai:
-    provider: ${NARA_AI_PROVIDER:openai-compatible}
+    # Pilihan: onnx-local | openai-compatible | gemini | disabled
+    provider: ${NARA_AI_PROVIDER:onnx-local}
     base-url: ${NARA_AI_BASE_URL:https://ai.sumopod.com/v1}
     api-key: ${NARA_AI_API_KEY:}
     chat-model: ${NARA_AI_CHAT_MODEL:gpt-4o-mini}
     timeout-ms: ${NARA_AI_TIMEOUT_MS:8000}
+    cloud-fallback-enabled: ${NARA_AI_CLOUD_FALLBACK_ENABLED:false}
+    onnx:
+      model-dir: ${NARA_AI_ONNX_MODEL_DIR:./models/nara-intent-onnx}
+      confidence-threshold: ${NARA_AI_ONNX_CONFIDENCE_THRESHOLD:0.78}
+      margin-threshold: ${NARA_AI_ONNX_MARGIN_THRESHOLD:0.25}
+      max-length: ${NARA_AI_ONNX_MAX_LENGTH:64}
     stt:
-      provider: ${NARA_AI_STT_PROVIDER:${NARA_AI_PROVIDER:openai-compatible}}
+      provider: ${NARA_AI_STT_PROVIDER:openai-compatible}
       base-url: ${NARA_AI_STT_BASE_URL:${NARA_AI_BASE_URL:https://ai.sumopod.com/v1}}
       api-key: ${NARA_AI_STT_API_KEY:${NARA_AI_API_KEY:}}
       model: ${NARA_AI_STT_MODEL:whisper-1}

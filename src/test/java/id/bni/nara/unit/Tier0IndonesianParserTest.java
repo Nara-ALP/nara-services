@@ -17,6 +17,9 @@ class Tier0IndonesianParserTest {
         assertThat(parser.parseIndonesianAmount("transfer setengah juta ke Andi")).isEqualTo(500_000L);
         assertThat(parser.parseIndonesianAmount("isi gopay sejuta")).isEqualTo(1_000_000L);
         assertThat(parser.parseIndonesianAmount("transfer Rp 250.000 buat Rama")).isEqualTo(250_000L);
+        assertThat(parser.parseIndonesianAmount("eh tolong kirimin siti dua ratus dong")).isEqualTo(200_000L);
+        assertThat(parser.parseIndonesianAmount("isi gopay cepek dong")).isEqualTo(100_000L);
+        assertThat(parser.parseIndonesianAmount("kasih budi gocap ya")).isEqualTo(50_000L);
     }
 
     @Test

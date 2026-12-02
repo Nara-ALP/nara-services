@@ -52,7 +52,9 @@ public class GeminiNativeAiProvider implements LlmNluProvider, VoiceSttProvider 
 
     @Override
     public boolean isEnabled() {
-        return "gemini".equalsIgnoreCase(props.provider())
+        boolean configuredAsPrimaryOrFallback = "gemini".equalsIgnoreCase(props.provider())
+                || ("onnx-local".equalsIgnoreCase(props.provider()) && props.cloudFallbackEnabled());
+        return configuredAsPrimaryOrFallback
                 && props.apiKey() != null && !props.apiKey().isBlank();
     }
 

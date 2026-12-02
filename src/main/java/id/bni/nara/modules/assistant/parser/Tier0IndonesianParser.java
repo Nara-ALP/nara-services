@@ -46,7 +46,7 @@ public class Tier0IndonesianParser {
     );
 
     private static final Pattern SPOKEN_MATCH = Pattern.compile(
-            "\\b(dua|tiga|empat|lima|enam|tujuh|delapan|sembilan)\\s+(ratus\\s+ribu|puluh\\s+ribu|juta)\\b"
+            "\\b(dua|tiga|empat|lima|enam|tujuh|delapan|sembilan)\\s+(ratus\\s+ribu|puluh\\s+ribu|juta|ratus)\\b"
     );
     private static final Pattern UNIT_AMOUNT = Pattern.compile(
             "(?:rp\\s*)?(\\d+(?:[.,]\\d+)?)\\s*(rb|ribu|k|jt|juta)\\b"
@@ -55,7 +55,7 @@ public class Tier0IndonesianParser {
             "(?:rp\\s*)?(\\d{1,3}(?:\\.\\d{3})+|\\d{4,11})\\b"
     );
     private static final Pattern SPOKEN_CLEANUP = Pattern.compile(
-            "\\b(?:setengah\\s+juta|sejuta|seratus\\s+ribu|(?:dua|tiga|empat|lima|enam|tujuh|delapan|sembilan)\\s+(?:ratus\\s+ribu|puluh\\s+ribu|juta))\\b",
+            "\\b(?:setengah\\s+juta|sejuta|seratus\\s+ribu|gopek|cepek|gocap|(?:dua|tiga|empat|lima|enam|tujuh|delapan|sembilan)\\s+(?:ratus\\s+ribu|puluh\\s+ribu|juta|ratus))\\b",
             Pattern.CASE_INSENSITIVE
     );
     private static final Pattern FILLER_WORDS = Pattern.compile(
@@ -112,6 +112,9 @@ public class Tier0IndonesianParser {
         if (normalized.matches(".*\\bsetengah\\s+juta\\b.*")) return 500_000L;
         if (normalized.matches(".*\\bsejuta\\b.*")) return 1_000_000L;
         if (normalized.matches(".*\\bseratus\\s+ribu\\b.*")) return 100_000L;
+        if (normalized.matches(".*\\bgopek\\b.*")) return 500_000L;
+        if (normalized.matches(".*\\bcepek\\b.*")) return 100_000L;
+        if (normalized.matches(".*\\bgocap\\b.*")) return 50_000L;
 
         Matcher sm = SPOKEN_MATCH.matcher(normalized);
         if (sm.find()) {
@@ -119,7 +122,7 @@ public class Tier0IndonesianParser {
             String unit = sm.group(2).replaceAll("\\s+", " ");
             if (mult != null) {
                 if ("juta".equals(unit)) return mult * 1_000_000L;
-                if ("ratus ribu".equals(unit)) return mult * 100_000L;
+                if ("ratus ribu".equals(unit) || "ratus".equals(unit)) return mult * 100_000L;
                 if ("puluh ribu".equals(unit)) return mult * 10_000L;
             }
         }
@@ -230,8 +233,8 @@ public class Tier0IndonesianParser {
         if (lower.matches(".*\\b(tiket pesawat|pesawat|penerbangan)\\b.*")) {
             return new ParsedMutationCriteria(period, periodLabel, null, "Tiket Pesawat", "PESAWAT", false);
         }
-        if (lower.matches(".*\\b(kopi|makan|makanan|minuman|jajan|kuliner)\\b.*")) {
-            String kw = lower.matches(".*\\bkopi\\b.*") ? "KOPI" : null;
+        if (lower.matches(".*\\b(kopi|ngopi|makan|makanan|minuman|jajan|kuliner)\\b.*")) {
+            String kw = lower.matches(".*\\b(kopi|ngopi)\\b.*") ? "KOPI" : null;
             return new ParsedMutationCriteria(period, periodLabel, "FOOD_BEVERAGE", "Makanan & minuman", kw, false);
         }
         if (lower.matches(".*\\b(transport|transportasi|ojek|kereta|commuter|bensin)\\b.*")) {

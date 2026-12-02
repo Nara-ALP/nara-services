@@ -1,6 +1,7 @@
 package id.bni.nara.modules.assistant.ai;
 
 import id.bni.nara.config.AiProviderProperties;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.Optional;
@@ -9,9 +10,25 @@ import java.util.Optional;
 public class AiProviderRouter {
 
     private final AiProviderProperties props;
+    private final OnnxLocalNluProvider onnxLocal;
     private final OpenAiCompatibleAiProvider openAiCompatible;
     private final GeminiNativeAiProvider geminiNative;
     private final DisabledAiProvider disabled;
+
+    @Autowired
+    public AiProviderRouter(
+            AiProviderProperties props,
+            OnnxLocalNluProvider onnxLocal,
+            OpenAiCompatibleAiProvider openAiCompatible,
+            GeminiNativeAiProvider geminiNative,
+            DisabledAiProvider disabled
+    ) {
+        this.props = props;
+        this.onnxLocal = onnxLocal;
+        this.openAiCompatible = openAiCompatible;
+        this.geminiNative = geminiNative;
+        this.disabled = disabled;
+    }
 
     public AiProviderRouter(
             AiProviderProperties props,
@@ -19,15 +36,22 @@ public class AiProviderRouter {
             GeminiNativeAiProvider geminiNative,
             DisabledAiProvider disabled
     ) {
-        this.props = props;
-        this.openAiCompatible = openAiCompatible;
-        this.geminiNative = geminiNative;
-        this.disabled = disabled;
+        this(props, null, openAiCompatible, geminiNative, disabled);
     }
 
     public LlmNluProvider activeLlmProvider() {
         String p = props.provider() == null ? "disabled" : props.provider().trim().toLowerCase();
         return switch (p) {
+            case "onnx-local" -> {
+                if (onnxLocal != null && onnxLocal.isEnabled()) {
+                    yield onnxLocal;
+                }
+                if (props.cloudFallbackEnabled()) {
+                    if (openAiCompatible.isEnabled()) yield openAiCompatible;
+                    if (geminiNative.isEnabled()) yield geminiNative;
+                }
+                yield disabled;
+            }
             case "openai-compatible" -> openAiCompatible.isEnabled() ? openAiCompatible : disabled;
             case "gemini" -> geminiNative.isEnabled() ? geminiNative : disabled;
             default -> disabled;
@@ -39,6 +63,9 @@ public class AiProviderRouter {
                 ? props.stt().provider().trim().toLowerCase()
                 : (props.provider() == null ? "disabled" : props.provider().trim().toLowerCase());
         return switch (p) {
+            case "onnx-local" -> openAiCompatible.isSttEnabled()
+                    ? openAiCompatible
+                    : (geminiNative.isSttEnabled() ? geminiNative : disabled);
             case "openai-compatible" -> openAiCompatible.isSttEnabled() ? openAiCompatible : disabled;
             case "gemini" -> geminiNative.isSttEnabled() ? geminiNative : disabled;
             default -> disabled;

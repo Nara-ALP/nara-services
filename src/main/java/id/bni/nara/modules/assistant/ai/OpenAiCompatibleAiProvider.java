@@ -67,7 +67,9 @@ public class OpenAiCompatibleAiProvider implements LlmNluProvider, VoiceSttProvi
 
     @Override
     public boolean isEnabled() {
-        return "openai-compatible".equalsIgnoreCase(props.provider())
+        boolean configuredAsPrimaryOrFallback = "openai-compatible".equalsIgnoreCase(props.provider())
+                || ("onnx-local".equalsIgnoreCase(props.provider()) && props.cloudFallbackEnabled());
+        return configuredAsPrimaryOrFallback
                 && props.apiKey() != null && !props.apiKey().isBlank()
                 && props.baseUrl() != null && !props.baseUrl().isBlank();
     }

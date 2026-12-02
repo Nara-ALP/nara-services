@@ -136,4 +136,32 @@ class PluggableAiProviderTest {
         assertThat(extracted).isPresent();
         assertThat(extracted.get().action()).isEqualTo("SPENDING_ANOMALY");
     }
+
+    @Test
+    void onnxLocalProviderRoutesAndHonorsCloudFallbackFlag() {
+        AiProviderProperties onnxNoFallback = new AiProviderProperties(
+                "onnx-local", "http://localhost:9999/v1", "sk-test", "gpt-4o-mini", 5000,
+                null, new AiProviderProperties.OnnxProperties("./models/non-existent", 0.78, 0.25, 64), false
+        );
+        var missingOnnx = new OnnxLocalNluProvider(onnxNoFallback, new id.bni.nara.modules.assistant.parser.Tier0IndonesianParser(), objectMapper);
+        var routerOff = new AiProviderRouter(
+                onnxNoFallback, missingOnnx,
+                new OpenAiCompatibleAiProvider(RestClient.builder(), objectMapper, onnxNoFallback),
+                new GeminiNativeAiProvider(RestClient.builder(), objectMapper, onnxNoFallback),
+                new DisabledAiProvider()
+        );
+        assertThat(routerOff.activeLlmProvider().providerId()).isEqualTo("disabled");
+
+        AiProviderProperties onnxWithFallback = new AiProviderProperties(
+                "onnx-local", "http://localhost:9999/v1", "sk-test", "gpt-4o-mini", 5000,
+                null, new AiProviderProperties.OnnxProperties("./models/non-existent", 0.78, 0.25, 64), true
+        );
+        var routerFallback = new AiProviderRouter(
+                onnxWithFallback, missingOnnx,
+                new OpenAiCompatibleAiProvider(RestClient.builder(), objectMapper, onnxWithFallback),
+                new GeminiNativeAiProvider(RestClient.builder(), objectMapper, onnxWithFallback),
+                new DisabledAiProvider()
+        );
+        assertThat(routerFallback.activeLlmProvider().providerId()).isEqualTo("openai-compatible");
+    }
 }

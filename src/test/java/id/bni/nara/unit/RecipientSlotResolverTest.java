@@ -1,0 +1,43 @@
+package id.bni.nara.unit;
+
+import id.bni.nara.modules.assistant.parser.RecipientSlotResolver;
+import id.bni.nara.modules.assistant.parser.RecipientSlotResolver.RecipientCandidate;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class RecipientSlotResolverTest {
+
+    private final RecipientSlotResolver resolver = new RecipientSlotResolver(new JdbcTemplate());
+
+    private final List<RecipientCandidate> candidates = List.of(
+            new RecipientCandidate("Siti BNI", "Siti Rahmawati"),
+            new RecipientCandidate("Siti Mandiri", "Siti Aminah"),
+            new RecipientCandidate("Budi Kos", "Budi Santoso"),
+            new RecipientCandidate("Andi Kantor", "Andi Wijaya")
+    );
+
+    @Test
+    void resolvesConversationalNameWithoutKeKeywordAndPreservesDisambiguation() {
+        var sitiMatch = resolver.resolveAliasFromCandidates("eh tolong kirimin siti dua ratus dong", candidates);
+        assertThat(sitiMatch).contains("siti");
+
+        var andiMatch = resolver.resolveAliasFromCandidates("lunasi utang aku ke andi wijaya setengah juta", candidates);
+        assertThat(andiMatch).contains("andi");
+    }
+
+    @Test
+    void resolvesMildTypoViaFuzzyLevenshteinSimilarity() {
+        var typoMatch = resolver.resolveAliasFromCandidates("oper dana buat budy 300k sekarang", candidates);
+        assertThat(typoMatch).contains("Budi Kos");
+    }
+
+    @Test
+    void returnsEmptyWhenNoCandidateMatches() {
+        var none = resolver.resolveAliasFromCandidates("tolong kirim ke orang asing 100rb", candidates);
+        assertThat(none).isEmpty();
+    }
+}

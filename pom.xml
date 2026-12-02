@@ -22,6 +22,8 @@
         <springdoc.version>3.2.1</springdoc.version>
         <jjwt.version>0.13.0</jjwt.version>
         <bucket4j.version>8.23.0</bucket4j.version>
+        <onnxruntime.version>1.20.0</onnxruntime.version>
+        <djl.version>0.31.1</djl.version>
     </properties>
 
     <dependencies>
@@ -99,6 +101,18 @@
             <groupId>org.springdoc</groupId>
             <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
             <version>${springdoc.version}</version>
+        </dependency>
+
+        <!-- Tier-1 On-Premise BERT NLU (ONNX Runtime + DJL HuggingFace Tokenizers) -->
+        <dependency>
+            <groupId>com.microsoft.onnxruntime</groupId>
+            <artifactId>onnxruntime</artifactId>
+            <version>${onnxruntime.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>ai.djl.huggingface</groupId>
+            <artifactId>tokenizers</artifactId>
+            <version>${djl.version}</version>
         </dependency>
 
         <!-- Testing -->
