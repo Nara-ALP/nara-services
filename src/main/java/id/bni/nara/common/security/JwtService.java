@@ -1,8 +1,9 @@
 package id.bni.nara.common.security;
 
-import id.bni.nara.common.api.ApiException;
-import id.bni.nara.common.api.ErrorCode;
-import id.bni.nara.config.SecurityProperties;
+import id.bni.nara.common.config.SecurityProperties;
+import id.bni.nara.common.constants.ErrorCodeEnum;
+import id.bni.nara.common.exception.error.BusinessException;
+import id.bni.nara.common.util.CryptoHashUtil;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.JwtException;
@@ -10,10 +11,10 @@ import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.springframework.stereotype.Service;
 
-import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Date;
+import javax.crypto.SecretKey;
 
 @Service
 public class JwtService {
@@ -57,13 +58,13 @@ public class JwtService {
             String role = claims.get("role", String.class);
             String sessionId = claims.get("sid", String.class);
             if (userId == null || role == null) {
-                throw new ApiException(ErrorCode.UNAUTHORIZED, "Token tidak valid.");
+                throw new BusinessException(ErrorCodeEnum.UNAUTHORIZED, "Token tidak valid.");
             }
             return new AuthPrincipal(userId, email, role, sessionId);
         } catch (ExpiredJwtException ex) {
-            throw new ApiException(ErrorCode.TOKEN_EXPIRED, "Sesi login telah berakhir. Memperbarui token...");
+            throw new BusinessException(ErrorCodeEnum.TOKEN_EXPIRED, "Sesi login telah berakhir. Memperbarui token...");
         } catch (JwtException | IllegalArgumentException ex) {
-            throw new ApiException(ErrorCode.UNAUTHORIZED, "Token otorisasi tidak valid.");
+            throw new BusinessException(ErrorCodeEnum.UNAUTHORIZED, "Token otorisasi tidak valid.");
         }
     }
 

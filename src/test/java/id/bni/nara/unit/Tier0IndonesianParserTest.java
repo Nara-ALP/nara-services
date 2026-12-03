@@ -1,7 +1,7 @@
 package id.bni.nara.unit;
 
-import id.bni.nara.modules.assistant.parser.Tier0IndonesianParser;
-import id.bni.nara.modules.assistant.parser.Tier0IndonesianParser.ParsedAction;
+import id.bni.nara.module.assistant.parser.Tier0IndonesianParser;
+import id.bni.nara.module.assistant.parser.Tier0IndonesianParser.ParsedAction;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;

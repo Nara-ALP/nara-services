@@ -1,5 +1,6 @@
 package id.bni.nara.integration;
 
+import id.bni.nara.common.constants.ErrorCodeEnum;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -10,7 +11,6 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.UUID;
@@ -67,7 +67,7 @@ class TransferAndEwalletIntegrationTest {
                                 {"aliasName":"NAMA PENERIMA YANG TERLALU PANJANG SEKALI","bankCode":"014","accountNumber":"9988776655"}
                                 """))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+                .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.VALIDATION_ERROR.getCode()));
 
         // Create recipient -> 201 Created
         MvcResult createRes = mockMvc.perform(post("/api/v1/transfers/recipients")
@@ -129,7 +129,7 @@ class TransferAndEwalletIntegrationTest {
                                 {"inquiryToken":"%s","sourceAccountId":"acc_01","amount":100000,"transferMethod":"BI_FAST","purposeCode":"OTHERS","note":"Uji","pin":"999999"}
                                 """.formatted(inquiryToken)))
                 .andExpect(status().isUnauthorized())
-                .andExpect(jsonPath("$.error.code").value("INVALID_PIN"))
+                .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.INVALID_PIN.getCode()))
                 .andExpect(jsonPath("$.error.details.remainingAttempts").value(2));
 
         Integer failedCount = jdbcTemplate.queryForObject(
@@ -175,7 +175,7 @@ class TransferAndEwalletIntegrationTest {
                                 {"inquiryToken":"%s","sourceAccountId":"acc_01","amount":100000,"transferMethod":"BI_FAST","purposeCode":"OTHERS","note":"Uji","pin":"123456"}
                                 """.formatted(inquiryToken)))
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error.code").value("DUPLICATE_TRANSACTION"));
+                .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.DUPLICATE_TRANSACTION.getCode()));
     }
 
     @Test
@@ -239,7 +239,7 @@ class TransferAndEwalletIntegrationTest {
                                 {"type":"PROXY","proxyValue":"%s","transferMethod":"BI_FAST"}
                                 """.formatted(unknownProxy)))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.error.code").value("RECIPIENT_NOT_FOUND"));
+                .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.RECIPIENT_NOT_FOUND.getCode()));
 
         String freshAcc = "77" + String.format("%08d", System.nanoTime() % 100_000_000L);
         MvcResult inqRes = mockMvc.perform(post("/api/v1/transfers/inquiry")

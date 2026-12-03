@@ -1,0 +1,42 @@
+name: nara
+
+services:
+  oracle-db:
+    image: gvenzl/oracle-free:${ORACLE_IMAGE_TAG:-23.26.4}
+    container_name: nara-oracle-db
+    restart: unless-stopped
+    environment:
+      # Password SYS/SYSTEM (admin). Hanya dibaca saat inisialisasi pertama.
+      ORACLE_PASSWORD: ${ORACLE_SYS_PASSWORD:?Set ORACLE_SYS_PASSWORD di file .env}
+      # User skema aplikasi, dibuat otomatis di FREEPDB1 dengan DB_DEVELOPER_ROLE.
+      # Nama variabel sama dengan yang dibaca application.yml (ORACLE_USER / ORACLE_PASSWORD).
+      APP_USER: ${ORACLE_USER:-NARA_APP}
+      APP_USER_PASSWORD: ${ORACLE_PASSWORD:?Set ORACLE_PASSWORD di file .env}
+      TZ: Asia/Jakarta
+    ports:
+      - "127.0.0.1:${ORACLE_PORT:-1521}:1521"
+    volumes:
+      - oracle-data:/opt/oracle/oradata
+    healthcheck:
+      test: ["CMD", "healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 180s
+      start_interval: 5s
+
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 3g
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  oracle-data:
+    name: nara-oracle-data

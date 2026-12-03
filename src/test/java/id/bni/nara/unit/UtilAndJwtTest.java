@@ -1,12 +1,12 @@
 package id.bni.nara.unit;
 
-import id.bni.nara.common.api.ApiException;
-import id.bni.nara.common.api.ErrorCode;
+import id.bni.nara.common.config.PiiRedactionLoggingFilter;
+import id.bni.nara.common.config.SecurityProperties;
+import id.bni.nara.common.constants.ErrorCodeEnum;
+import id.bni.nara.common.exception.error.BusinessException;
 import id.bni.nara.common.security.JwtService;
 import id.bni.nara.common.util.AccountMaskingUtil;
 import id.bni.nara.common.util.IdrFormatter;
-import id.bni.nara.config.PiiRedactionLoggingFilter;
-import id.bni.nara.config.SecurityProperties;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -27,9 +27,9 @@ class UtilAndJwtTest {
         assertThat(principal.sessionId()).isEqualTo("ses_01");
 
         assertThatThrownBy(() -> jwtService.parseAccessToken("tampered.jwt.token"))
-                .isInstanceOf(ApiException.class)
-                .extracting(e -> ((ApiException) e).getCode())
-                .isEqualTo(ErrorCode.UNAUTHORIZED);
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).getErrorCode())
+                .isEqualTo(ErrorCodeEnum.UNAUTHORIZED);
     }
 
     @Test

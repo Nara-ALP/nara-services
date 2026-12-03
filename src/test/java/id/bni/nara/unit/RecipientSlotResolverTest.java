@@ -1,7 +1,7 @@
 package id.bni.nara.unit;
 
-import id.bni.nara.modules.assistant.parser.RecipientSlotResolver;
-import id.bni.nara.modules.assistant.parser.RecipientSlotResolver.RecipientCandidate;
+import id.bni.nara.module.assistant.parser.RecipientSlotResolver;
+import id.bni.nara.module.assistant.parser.RecipientSlotResolver.RecipientCandidate;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 

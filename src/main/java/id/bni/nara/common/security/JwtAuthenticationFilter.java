@@ -1,7 +1,8 @@
 package id.bni.nara.common.security;
 
-import id.bni.nara.common.api.ApiException;
 import id.bni.nara.common.api.ApiResponse;
+import id.bni.nara.common.exception.ErrorResponseFactory;
+import id.bni.nara.common.exception.error.BusinessException;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -43,14 +44,21 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     var authorities = List.of(new SimpleGrantedAuthority("ROLE_" + principal.role()));
                     var auth = new UsernamePasswordAuthenticationToken(principal, null, authorities);
                     SecurityContextHolder.getContext().setAuthentication(auth);
-                } catch (ApiException ex) {
+                } catch (BusinessException ex) {
                     SecurityContextHolder.clearContext();
-                    response.setStatus(ex.getStatus().value());
+                    response.setStatus(ex.getHttpStatus().value());
                     response.setContentType(MediaType.APPLICATION_JSON_VALUE);
                     response.setCharacterEncoding("UTF-8");
                     objectMapper.writeValue(
                             response.getWriter(),
-                            ApiResponse.error(ex.getMessage(), ex.getCode(), ex.getDetails())
+                            ApiResponse.error(ErrorResponseFactory.build(
+                                    ex.getErrorCode(),
+                                    ex.getMessage(),
+                                    request.getRequestURI(),
+                                    ErrorResponseFactory.generateTraceId(),
+                                    ex.getDetails(),
+                                    null
+                            ))
                     );
                     return;
                 }

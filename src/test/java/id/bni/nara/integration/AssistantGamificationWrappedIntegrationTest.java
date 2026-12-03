@@ -1,5 +1,6 @@
 package id.bni.nara.integration;
 
+import id.bni.nara.common.constants.ErrorCodeEnum;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -174,7 +175,7 @@ class AssistantGamificationWrappedIntegrationTest {
                         .param("sessionId", "ses_it_01")
                         .header("Authorization", "Bearer " + customerToken))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+                .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.VALIDATION_ERROR.getCode()));
 
         // 9. Admin AI routing metrics sees Tier-0 Gateway requests
         mockMvc.perform(get("/api/v1/admin/ai/routing-metrics")
@@ -257,6 +258,6 @@ class AssistantGamificationWrappedIntegrationTest {
         mockMvc.perform(post("/api/v1/assistant/quests/q_daily_s5/claim")
                         .header("Authorization", "Bearer " + customerToken))
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error.code").value("DUPLICATE_TRANSACTION"));
+                .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.DUPLICATE_TRANSACTION.getCode()));
     }
 }

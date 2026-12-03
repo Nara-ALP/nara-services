@@ -1,5 +1,6 @@
 package id.bni.nara.integration;
 
+import id.bni.nara.common.constants.ErrorCodeEnum;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -56,7 +57,7 @@ class AuthAndRbacIntegrationTest {
         mockMvc.perform(get("/api/v1/admin/analytics/overview")
                         .header("Authorization", "Bearer " + custAccess))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
+                .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.FORBIDDEN.getCode()));
 
         // 3. Refresh token rotation: refresh works once, reuse of old refresh fails
         MvcResult refRes = mockMvc.perform(post("/api/v1/auth/refresh")
@@ -117,7 +118,7 @@ class AuthAndRbacIntegrationTest {
                                     {"identifier":"nara.demo@example.com","pin":"000000","deviceId":"dev-it-02"}
                                     """))
                     .andExpect(status().isUnauthorized())
-                    .andExpect(jsonPath("$.error.code").value("INVALID_PIN"))
+                    .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.INVALID_PIN.getCode()))
                     .andExpect(jsonPath("$.error.details.remainingAttempts").value(expectedRemaining));
         }
 
@@ -128,7 +129,7 @@ class AuthAndRbacIntegrationTest {
                                 {"identifier":"nara.demo@example.com","pin":"000000","deviceId":"dev-it-02"}
                                 """))
                 .andExpect(status().isLocked())
-                .andExpect(jsonPath("$.error.code").value("PIN_LOCKED"))
+                .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.PIN_LOCKED.getCode()))
                 .andExpect(jsonPath("$.error.details.lockedUntil").isNotEmpty());
 
         // Even valid PIN is blocked while locked
@@ -138,7 +139,7 @@ class AuthAndRbacIntegrationTest {
                                 {"identifier":"nara.demo@example.com","pin":"123456","deviceId":"dev-it-02"}
                                 """))
                 .andExpect(status().isLocked())
-                .andExpect(jsonPath("$.error.code").value("PIN_LOCKED"));
+                .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.PIN_LOCKED.getCode()));
 
         // Admin logs in and unlocks user PIN
         MvcResult adminRes = mockMvc.perform(post("/api/v1/auth/login")
