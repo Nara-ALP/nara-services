@@ -7,7 +7,7 @@
 -- 1. USERS (Customer + Admin for RBAC demonstration)
 MERGE INTO USERS t
 USING (
-    SELECT 'usr_01' AS id, 'CIF10000001' AS cif_number, 'nara.demo@example.com' AS email_or_identifier,
+    SELECT 'usr_01' AS id, 'CIF10000001' AS cif_number, 'nara.demo@example.com' AS email,
            'Nara Pratama' AS full_name, 'Nara' AS display_name, 1250 AS poin_wondr,
            'CUSTOMER' AS role, 'ACTIVE' AS status FROM DUAL
     UNION ALL
@@ -17,8 +17,8 @@ USING (
 ) s
 ON (t.id = s.id)
 WHEN NOT MATCHED THEN
-    INSERT (id, cif_number, email_or_identifier, full_name, display_name, poin_wondr, role, status)
-    VALUES (s.id, s.cif_number, s.email_or_identifier, s.full_name, s.display_name, s.poin_wondr, s.role, s.status);
+    INSERT (id, cif_number, email, full_name, display_name, poin_wondr, role, status)
+    VALUES (s.id, s.cif_number, s.email, s.full_name, s.display_name, s.poin_wondr, s.role, s.status);
 
 -- 2. USER_CREDENTIALS (Demo PINs: Customer '123456', Admin '654321' — BCrypt hashed)
 MERGE INTO USER_CREDENTIALS t

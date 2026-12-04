@@ -157,7 +157,7 @@ public class AdminService {
                     Timestamp.from(WibTimeUtil.nowWib().toInstant()), targetUserId
             );
         }
-        securityEventService.log(targetUserId, "ADMIN_STATUS_UPDATED",
+        securityEventService.recordSecurityEvent(targetUserId, "ADMIN_STATUS_UPDATED",
                 "{\"adminId\":\"" + adminId + "\",\"status\":\"" + req.status() + "\",\"unlockPin\":" + req.unlockPin() + "}");
         return new UserStatusUpdateResultDto(targetUserId, req.status(), req.unlockPin());
     }

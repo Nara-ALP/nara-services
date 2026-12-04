@@ -3,9 +3,13 @@ package id.bni.nara.module.auth.service;
 import id.bni.nara.common.constants.ErrorCodeEnum;
 import id.bni.nara.common.exception.error.BusinessException;
 import id.bni.nara.common.util.WibTimeUtil;
+import id.bni.nara.module.auth.model.constants.PinPolicyEnum;
+import id.bni.nara.module.auth.model.constants.SecurityEventTypeEnum;
 import id.bni.nara.module.auth.model.entity.UserCredential;
 import id.bni.nara.module.auth.repository.AuthSessionRepository;
 import id.bni.nara.module.auth.repository.UserCredentialRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -14,28 +18,15 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.OffsetDateTime;
 import java.util.Map;
 
+@Slf4j
 @Service
+@RequiredArgsConstructor
 public class PinVerificationService {
 
-    public static final int MAX_FAILED_ATTEMPTS = 3;
-    public static final int LOCKOUT_MINUTES = 15;
-
-    private final UserCredentialRepository credentialRepository;
-    private final AuthSessionRepository sessionRepository;
+    private final UserCredentialRepository userCredentialRepository;
+    private final AuthSessionRepository authSessionRepository;
     private final SecurityEventService securityEventService;
     private final PasswordEncoder passwordEncoder;
-
-    public PinVerificationService(
-            UserCredentialRepository credentialRepository,
-            AuthSessionRepository sessionRepository,
-            SecurityEventService securityEventService,
-            PasswordEncoder passwordEncoder
-    ) {
-        this.credentialRepository = credentialRepository;
-        this.sessionRepository = sessionRepository;
-        this.securityEventService = securityEventService;
-        this.passwordEncoder = passwordEncoder;
-    }
 
     /**
      * Runs in REQUIRES_NEW so failed PIN counter updates and 3x lockout persist
@@ -50,63 +41,138 @@ public class PinVerificationService {
             String ipAddress,
             boolean isLogin
     ) {
-        UserCredential cred = credentialRepository.findByUserIdForUpdate(userId)
-                .orElseThrow(() -> new BusinessException(ErrorCodeEnum.UNAUTHORIZED, "Kredensial pengguna tidak ditemukan."));
-
+        PinVerificationContext context = new PinVerificationContext(userId, sessionId, draftId, ipAddress, isLogin);
+        UserCredential credential = loadCredentialOrThrow(userId);
         OffsetDateTime now = WibTimeUtil.nowWib();
-        if (cred.getPinLockedUntil() != null && cred.getPinLockedUntil().isAfter(now)) {
+
+        validateNotLocked(credential, now);
+        resetExpiredLockIfNeeded(credential, now);
+
+        if (!passwordEncoder.matches(rawPin, credential.getPinHash())) {
+            handleInvalidPin(credential, context, now);
+        }
+
+        handleValidPin(credential, context, now);
+        return now;
+    }
+
+    private UserCredential loadCredentialOrThrow(String userId) {
+        return userCredentialRepository.findByUserIdForUpdate(userId)
+                .orElseThrow(() -> new BusinessException(ErrorCodeEnum.CREDENTIAL_NOT_FOUND));
+    }
+
+    private void validateNotLocked(UserCredential credential, OffsetDateTime now) {
+        OffsetDateTime lockedUntil = credential.getPinLockedUntil();
+        if (lockedUntil != null && lockedUntil.isAfter(now)) {
+            log.warn("[PinVerification] PIN verification blocked because account is locked. User ID: {}",
+                    credential.getUserId());
             throw new BusinessException(
                     ErrorCodeEnum.PIN_LOCKED,
-                    "PIN kamu diblokir sementara karena 3 kali salah input. Coba lagi dalam 15 menit.",
-                    Map.of("lockedUntil", WibTimeUtil.toIsoWib(cred.getPinLockedUntil()))
+                    Map.of("lockedUntil", WibTimeUtil.toIsoWib(lockedUntil))
             );
         }
+    }
 
-        if (cred.getPinLockedUntil() != null && !cred.getPinLockedUntil().isAfter(now)) {
-            cred.setPinFailedCount(0);
-            cred.setPinLockedUntil(null);
+    private void resetExpiredLockIfNeeded(UserCredential credential, OffsetDateTime now) {
+        OffsetDateTime lockedUntil = credential.getPinLockedUntil();
+        if (lockedUntil != null && !lockedUntil.isAfter(now)) {
+            credential.setPinFailedCount(0);
+            credential.setPinLockedUntil(null);
+        }
+    }
+
+    private void handleInvalidPin(
+            UserCredential userCredential,
+            PinVerificationContext pinVerificationContext,
+            OffsetDateTime now
+    ) {
+        int failedCount = userCredential.getPinFailedCount() + 1;
+        userCredential.setPinFailedCount(failedCount);
+        userCredential.setUpdatedAt(now);
+
+        if (failedCount >= PinPolicyEnum.MAX_FAILED_ATTEMPTS.getValue()) {
+            lockCredentialAndThrow(userCredential, pinVerificationContext, now, failedCount);
         }
 
-        if (!passwordEncoder.matches(rawPin, cred.getPinHash())) {
-            int nextFailed = cred.getPinFailedCount() + 1;
-            cred.setPinFailedCount(nextFailed);
-            cred.setUpdatedAt(now);
+        userCredentialRepository.save(userCredential);
+        int remaining = PinPolicyEnum.MAX_FAILED_ATTEMPTS.getValue() - failedCount;
+        SecurityEventTypeEnum eventType = pinVerificationContext.isLogin()
+                ? SecurityEventTypeEnum.LOGIN_FAILED
+                : SecurityEventTypeEnum.PIN_FAILED;
 
-            if (nextFailed >= MAX_FAILED_ATTEMPTS) {
-                OffsetDateTime lockedUntil = now.plusMinutes(LOCKOUT_MINUTES);
-                cred.setPinLockedUntil(lockedUntil);
-                credentialRepository.save(cred);
-                sessionRepository.revokeAllActiveByUserId(userId, now);
-                securityEventService.log(userId, sessionId, draftId, "PIN_LOCKED", ipAddress,
-                        "{\"failedCount\":" + nextFailed + "}");
-                throw new BusinessException(
-                        ErrorCodeEnum.PIN_LOCKED,
-                        "PIN kamu diblokir sementara karena 3 kali salah input. Coba lagi dalam 15 menit.",
-                        Map.of("lockedUntil", WibTimeUtil.toIsoWib(lockedUntil))
-                );
-            }
+        securityEventService.recordSecurityEvent(
+                pinVerificationContext.userId(),
+                pinVerificationContext.sessionId(),
+                pinVerificationContext.draftId(),
+                eventType.name(),
+                pinVerificationContext.ipAddress(),
+                "{\"remainingAttempts\":" + remaining + "}"
+        );
+        log.warn("[PinVerification] Invalid PIN entered. User ID: {}, Remaining attempts: {}",
+                pinVerificationContext.userId(), remaining);
 
-            credentialRepository.save(cred);
-            int remaining = MAX_FAILED_ATTEMPTS - nextFailed;
-            securityEventService.log(userId, sessionId, draftId,
-                    isLogin ? "LOGIN_FAILED" : "PIN_FAILED",
-                    ipAddress,
-                    "{\"remainingAttempts\":" + remaining + "}");
-            throw new BusinessException(
-                    ErrorCodeEnum.INVALID_PIN,
-                    "PIN yang kamu masukkan salah. Sisa percobaan: " + remaining + " kali.",
-                    Map.of("remainingAttempts", remaining)
-            );
-        }
+        throw new BusinessException(
+                ErrorCodeEnum.INVALID_PIN,
+                Map.of("remainingAttempts", remaining)
+        );
+    }
 
-        cred.setPinFailedCount(0);
-        cred.setPinLockedUntil(null);
-        cred.setUpdatedAt(now);
-        credentialRepository.save(cred);
-        securityEventService.log(userId, sessionId, draftId,
-                isLogin ? "LOGIN_SUCCESS" : "PIN_VERIFIED",
-                ipAddress,
-                "{\"method\":\"PIN\"}");
-        return now;
+    private void lockCredentialAndThrow(
+            UserCredential credential,
+            PinVerificationContext context,
+            OffsetDateTime now,
+            int failedCount
+    ) {
+        OffsetDateTime lockedUntil = now.plusMinutes(PinPolicyEnum.LOCKOUT_MINUTES.getValue());
+        credential.setPinLockedUntil(lockedUntil);
+        userCredentialRepository.save(credential);
+        authSessionRepository.revokeAllActiveByUserId(context.userId(), now);
+
+        securityEventService.recordSecurityEvent(
+                context.userId(),
+                context.sessionId(),
+                context.draftId(),
+                SecurityEventTypeEnum.PIN_LOCKED.name(),
+                context.ipAddress(),
+                "{\"failedCount\":" + failedCount + "}"
+        );
+        log.warn("[PinVerification] Max PIN failures reached; locking PIN and revoking sessions. User ID: {}",
+                context.userId());
+
+        throw new BusinessException(
+                ErrorCodeEnum.PIN_LOCKED,
+                Map.of("lockedUntil", WibTimeUtil.toIsoWib(lockedUntil))
+        );
+    }
+
+    private void handleValidPin(UserCredential credential, PinVerificationContext context, OffsetDateTime now) {
+        credential.setPinFailedCount(0);
+        credential.setPinLockedUntil(null);
+        credential.setUpdatedAt(now);
+        userCredentialRepository.save(credential);
+
+        SecurityEventTypeEnum eventType = context.isLogin()
+                ? SecurityEventTypeEnum.LOGIN_SUCCESS
+                : SecurityEventTypeEnum.PIN_VERIFIED;
+
+        securityEventService.recordSecurityEvent(
+                context.userId(),
+                context.sessionId(),
+                context.draftId(),
+                eventType.name(),
+                context.ipAddress(),
+                "{\"method\":\"PIN\"}"
+        );
+        log.info("[PinVerification] PIN verified successfully. User ID: {}, Event: {}",
+                context.userId(), eventType.name());
+    }
+
+    private record PinVerificationContext(
+            String userId,
+            String sessionId,
+            String draftId,
+            String ipAddress,
+            boolean isLogin
+    ) {
     }
 }

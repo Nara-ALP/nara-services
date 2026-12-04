@@ -1,24 +1,33 @@
 package id.bni.nara.module.auth.model.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import jakarta.persistence.*;
+import jakarta.validation.constraints.NotBlank;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
 
 import java.time.OffsetDateTime;
 
 @Entity
 @Table(name = "USER_CREDENTIALS")
+@Getter
+@Setter
+@EqualsAndHashCode(onlyExplicitlyIncluded = true)
+@NoArgsConstructor
 public class UserCredential {
 
+    @EqualsAndHashCode.Include
     @Id
-    @Column(name = "user_id", length = 36, nullable = false)
+    @Column(name = "user_id", nullable = false, length = 36)
     private String userId;
 
-    @Column(name = "pin_hash", length = 255, nullable = false)
+    @Column(name = "pin_hash", nullable = false, length = 255)
+    @NotBlank(message = "PIN hash cannot be blank")
     private String pinHash;
 
-    @Column(name = "pin_hash_algo", length = 20, nullable = false)
+    @Column(name = "pin_hash_algo", nullable = false, length = 20)
+    @NotBlank(message = "PIN hash algorithm cannot be blank")
     private String pinHashAlgo;
 
     @Column(name = "pin_failed_count", nullable = false)
@@ -35,16 +44,4 @@ public class UserCredential {
 
     @Column(name = "updated_at", nullable = false)
     private OffsetDateTime updatedAt;
-
-    public String getUserId() { return userId; }
-    public String getPinHash() { return pinHash; }
-    public String getPinHashAlgo() { return pinHashAlgo; }
-    public Integer getPinFailedCount() { return pinFailedCount; }
-    public void setPinFailedCount(Integer pinFailedCount) { this.pinFailedCount = pinFailedCount; }
-    public OffsetDateTime getPinLockedUntil() { return pinLockedUntil; }
-    public void setPinLockedUntil(OffsetDateTime pinLockedUntil) { this.pinLockedUntil = pinLockedUntil; }
-    public String getBiometricTokenHash() { return biometricTokenHash; }
-    public void setBiometricTokenHash(String biometricTokenHash) { this.biometricTokenHash = biometricTokenHash; }
-    public OffsetDateTime getUpdatedAt() { return updatedAt; }
-    public void setUpdatedAt(OffsetDateTime updatedAt) { this.updatedAt = updatedAt; }
 }

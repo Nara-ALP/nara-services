@@ -8,6 +8,10 @@ import id.bni.nara.common.security.JwtService;
 import id.bni.nara.common.util.AccountMaskingUtil;
 import id.bni.nara.common.util.CryptoHashUtil;
 import id.bni.nara.common.util.WibTimeUtil;
+import id.bni.nara.module.auth.model.constants.AuthSessionPolicyEnum;
+import id.bni.nara.module.auth.model.constants.AuthTokenPrefixEnum;
+import id.bni.nara.module.auth.model.constants.SecurityEventTypeEnum;
+import id.bni.nara.module.auth.model.constants.UserStatusEnum;
 import id.bni.nara.module.auth.model.dto.request.BiometricEnrollRequest;
 import id.bni.nara.module.auth.model.dto.request.BiometricLoginRequest;
 import id.bni.nara.module.auth.model.dto.request.LoginRequest;
@@ -21,136 +25,134 @@ import id.bni.nara.module.auth.model.entity.UserCredential;
 import id.bni.nara.module.auth.repository.AppUserRepository;
 import id.bni.nara.module.auth.repository.AuthSessionRepository;
 import id.bni.nara.module.auth.repository.UserCredentialRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
 
+@Slf4j
 @Service
+@RequiredArgsConstructor
 public class AuthService {
 
-    private final AppUserRepository userRepository;
-    private final UserCredentialRepository credentialRepository;
-    private final AuthSessionRepository sessionRepository;
+    private final AppUserRepository appUserRepository;
+    private final UserCredentialRepository userCredentialRepository;
+    private final AuthSessionRepository authSessionRepository;
     private final PinVerificationService pinVerificationService;
     private final SecurityEventService securityEventService;
     private final JwtService jwtService;
     private final SecurityProperties securityProperties;
 
-    public AuthService(
-            AppUserRepository userRepository,
-            UserCredentialRepository credentialRepository,
-            AuthSessionRepository sessionRepository,
-            PinVerificationService pinVerificationService,
-            SecurityEventService securityEventService,
-            JwtService jwtService,
-            SecurityProperties securityProperties
-    ) {
-        this.userRepository = userRepository;
-        this.credentialRepository = credentialRepository;
-        this.sessionRepository = sessionRepository;
-        this.pinVerificationService = pinVerificationService;
-        this.securityEventService = securityEventService;
-        this.jwtService = jwtService;
-        this.securityProperties = securityProperties;
-    }
-
     @Transactional
     public AuthSessionData login(LoginRequest request, String ipAddress) {
-        AppUser user = userRepository.findByEmailOrIdentifierIgnoreCase(request.identifier().trim())
-                .orElseThrow(() -> new BusinessException(ErrorCodeEnum.UNAUTHORIZED, "Identifier atau PIN tidak valid."));
+        String deviceId = request.deviceId().trim();
+        log.info("[AuthLogin] Initiating PIN login. Device ID: {}", deviceId);
 
-        if (!"ACTIVE".equals(user.getStatus())) {
-            throw new BusinessException(ErrorCodeEnum.FORBIDDEN, "Akun sedang tidak aktif atau terkunci. Hubungi layanan BNI.");
-        }
+        AppUser user = appUserRepository.findByEmailIgnoreCase(request.identifier().trim())
+                .orElseThrow(() -> new BusinessException(ErrorCodeEnum.INVALID_CREDENTIALS));
 
-        pinVerificationService.verifyPinOrThrow(user.getId(), request.pin(), null, null, ipAddress, true);
-        return createSessionResponse(user, request.deviceId());
+        validateActiveUser(user);
+        pinVerificationService.verifyPinOrThrow(
+                user.getId(),
+                request.pin(),
+                null,
+                null,
+                ipAddress,
+                true
+        );
+
+        AuthSessionData response = createSessionResponse(user, deviceId);
+        log.info("[AuthLogin] PIN login successful. User ID: {}, Role: {}", user.getId(), user.getRole());
+        return response;
     }
 
     @Transactional
     public AuthSessionData biometricLogin(BiometricLoginRequest request, String ipAddress) {
+        String deviceId = request.deviceId().trim();
         String token = request.biometricToken().trim();
-        if ("true".equalsIgnoreCase(token) || "false".equalsIgnoreCase(token) || token.length() < 12) {
-            throw new BusinessException(ErrorCodeEnum.UNAUTHORIZED, "Token biometrik tidak valid.");
-        }
+        log.info("[AuthBiometric] Initiating biometric login. Device ID: {}", deviceId);
 
-        String candidateHash = CryptoHashUtil.sha256Hex(request.deviceId().trim() + ":" + token);
-        UserCredential matched = credentialRepository.findAll().stream()
+        validateBiometricToken(token);
+
+        String candidateHash = CryptoHashUtil.sha256Hex(deviceId + ":" + token);
+        UserCredential matched = userCredentialRepository.findAll().stream()
                 .filter(c -> candidateHash.equals(c.getBiometricTokenHash()))
                 .findFirst()
-                .orElseThrow(() -> new BusinessException(ErrorCodeEnum.UNAUTHORIZED,
-                        "Perangkat belum terdaftar untuk login biometrik. Silakan login dengan PIN."));
+                .orElseThrow(() -> new BusinessException(ErrorCodeEnum.BIOMETRIC_DEVICE_NOT_ENROLLED));
 
-        AppUser user = userRepository.findById(matched.getUserId())
-                .orElseThrow(() -> new BusinessException(ErrorCodeEnum.UNAUTHORIZED, "Pengguna tidak ditemukan."));
+        AppUser user = appUserRepository.findById(matched.getUserId())
+                .orElseThrow(() -> new BusinessException(ErrorCodeEnum.USER_NOT_FOUND));
 
-        if (!"ACTIVE".equals(user.getStatus())) {
-            throw new BusinessException(ErrorCodeEnum.FORBIDDEN, "Akun sedang tidak aktif atau terkunci.");
-        }
+        validateActiveUser(user);
 
-        securityEventService.log(user.getId(), null, null, "LOGIN_BIOMETRIC", ipAddress,
-                "{\"deviceId\":\"" + request.deviceId().trim() + "\"}");
-        return createSessionResponse(user, request.deviceId());
+        securityEventService.recordSecurityEvent(user.getId(), null, null,
+                SecurityEventTypeEnum.LOGIN_BIOMETRIC.name(), ipAddress,
+                "{\"deviceId\":\"" + deviceId + "\"}");
+
+        AuthSessionData response = createSessionResponse(user, deviceId);
+        log.info("[AuthBiometric] Biometric login successful. User ID: {}, Role: {}", user.getId(), user.getRole());
+        return response;
     }
 
     @Transactional
     public void enrollBiometric(String userId, BiometricEnrollRequest request, String ipAddress) {
-        UserCredential cred = credentialRepository.findByUserIdForUpdate(userId)
-                .orElseThrow(() -> new BusinessException(ErrorCodeEnum.UNAUTHORIZED, "Kredensial tidak ditemukan."));
-        String hash = CryptoHashUtil.sha256Hex(request.deviceId().trim() + ":" + request.biometricToken().trim());
-        cred.setBiometricTokenHash(hash);
-        cred.setUpdatedAt(WibTimeUtil.nowWib());
-        credentialRepository.save(cred);
-        securityEventService.log(userId, null, null, "BIOMETRIC_ENROLLED", ipAddress,
-                "{\"deviceId\":\"" + request.deviceId().trim() + "\"}");
+        String deviceId = request.deviceId().trim();
+        log.info("[AuthBiometricEnroll] Enrolling biometric token. User ID: {}, Device ID: {}", userId, deviceId);
+
+        UserCredential credential = userCredentialRepository.findByUserIdForUpdate(userId)
+                .orElseThrow(() -> new BusinessException(ErrorCodeEnum.CREDENTIAL_NOT_FOUND));
+
+        String hash = CryptoHashUtil.sha256Hex(deviceId + ":" + request.biometricToken().trim());
+        credential.setBiometricTokenHash(hash);
+        credential.setUpdatedAt(WibTimeUtil.nowWib());
+        userCredentialRepository.save(credential);
+
+        securityEventService.recordSecurityEvent(userId, null, null,
+                SecurityEventTypeEnum.BIOMETRIC_ENROLLED.name(), ipAddress,
+                "{\"deviceId\":\"" + deviceId + "\"}");
+        log.info("[AuthBiometricEnroll] Biometric token enrolled successfully. User ID: {}", userId);
     }
 
     @Transactional
     public RefreshTokenData refresh(RefreshTokenRequest request, String ipAddress) {
         String rawRefresh = request.refreshToken().trim();
         String hash = CryptoHashUtil.sha256Hex(rawRefresh);
-        AuthSession existing = sessionRepository.findByRefreshTokenHash(hash)
-                .orElseThrow(() -> new BusinessException(ErrorCodeEnum.UNAUTHORIZED, "Refresh token tidak valid."));
+
+        AuthSession existing = authSessionRepository.findByRefreshTokenHash(hash)
+                .orElseThrow(() -> new BusinessException(ErrorCodeEnum.INVALID_REFRESH_TOKEN));
 
         OffsetDateTime now = WibTimeUtil.nowWib();
         if (existing.getRevokedAt() != null) {
-            // Token replay detected: revoke all active sessions for user
-            sessionRepository.revokeAllActiveByUserId(existing.getUserId(), now);
-            securityEventService.log(existing.getUserId(), existing.getId(), null, "REFRESH_REPLAY_DETECTED", ipAddress, "{}");
-            throw new BusinessException(ErrorCodeEnum.UNAUTHORIZED, "Sesi tidak valid. Silakan login ulang.");
+            log.warn("[AuthRefresh] Refresh token replay detected. Revoking all active sessions. User ID: {}, Session ID: {}",
+                    existing.getUserId(), existing.getId());
+            authSessionRepository.revokeAllActiveByUserId(existing.getUserId(), now);
+            securityEventService.recordSecurityEvent(existing.getUserId(), existing.getId(), null,
+                    SecurityEventTypeEnum.REFRESH_REPLAY_DETECTED.name(), ipAddress, "{}");
+            throw new BusinessException(ErrorCodeEnum.SESSION_INVALID);
         }
         if (existing.getExpiresAt().isBefore(now)) {
-            throw new BusinessException(ErrorCodeEnum.TOKEN_EXPIRED, "Refresh token sudah kedaluwarsa. Silakan login ulang.");
+            throw new BusinessException(ErrorCodeEnum.REFRESH_TOKEN_EXPIRED);
         }
 
-        AppUser user = userRepository.findById(existing.getUserId())
-                .orElseThrow(() -> new BusinessException(ErrorCodeEnum.UNAUTHORIZED, "Pengguna tidak ditemukan."));
+        AppUser user = appUserRepository.findById(existing.getUserId())
+                .orElseThrow(() -> new BusinessException(ErrorCodeEnum.USER_NOT_FOUND));
 
-        // Rotate: revoke old session and issue fresh pair
         existing.setRevokedAt(now);
-        sessionRepository.save(existing);
+        authSessionRepository.save(existing);
 
-        String newSessionId = "ses_" + CryptoHashUtil.newUuid().substring(0, 32);
-        String newRefreshToken = CryptoHashUtil.randomTokenHex(32);
-        long refreshDays = securityProperties.refreshExpDays() > 0 ? securityProperties.refreshExpDays() : 7L;
-        AuthSession nextSession = new AuthSession(
-                newSessionId,
-                user.getId(),
-                existing.getDeviceId(),
-                CryptoHashUtil.sha256Hex(newRefreshToken),
-                now,
-                now.plusDays(refreshDays)
-        );
-        sessionRepository.save(nextSession);
-
+        IssuedSession nextSession = createAndPersistSession(user, existing.getDeviceId(), now);
         String newAccessToken = jwtService.issueAccessToken(
                 user.getId(),
-                user.getEmailOrIdentifier(),
+                user.getEmail(),
                 user.getRole(),
-                newSessionId
+                nextSession.sessionId()
         );
-        return new RefreshTokenData(newAccessToken, newRefreshToken);
+
+        log.info("[AuthRefresh] Token rotated successfully. User ID: {}, New Session ID: {}",
+                user.getId(), nextSession.sessionId());
+        return new RefreshTokenData(newAccessToken, nextSession.rawRefreshToken());
     }
 
     @Transactional
@@ -158,39 +160,45 @@ public class AuthService {
         if (principal == null) {
             return;
         }
+        log.info("[AuthLogout] Processing logout. User ID: {}, Session ID: {}",
+                principal.userId(), principal.sessionId());
+
         OffsetDateTime now = WibTimeUtil.nowWib();
         if (principal.sessionId() != null) {
-            sessionRepository.findById(principal.sessionId()).ifPresent(session -> {
+            authSessionRepository.findById(principal.sessionId()).ifPresent(session -> {
                 if (session.getUserId().equals(principal.userId()) && session.getRevokedAt() == null) {
                     session.setRevokedAt(now);
-                    sessionRepository.save(session);
+                    authSessionRepository.save(session);
                 }
             });
         }
-        securityEventService.log(principal.userId(), principal.sessionId(), null, "LOGOUT", ipAddress, "{}");
+        securityEventService.recordSecurityEvent(principal.userId(), principal.sessionId(), null,
+                SecurityEventTypeEnum.LOGOUT.name(), ipAddress, "{}");
+    }
+
+    private void validateActiveUser(AppUser user) {
+        if (!UserStatusEnum.ACTIVE.name().equals(user.getStatus())) {
+            throw new BusinessException(ErrorCodeEnum.ACCOUNT_INACTIVE);
+        }
+    }
+
+    private void validateBiometricToken(String token) {
+        if (Boolean.TRUE.toString().equalsIgnoreCase(token)
+                || Boolean.FALSE.toString().equalsIgnoreCase(token)
+                || token.length() < AuthSessionPolicyEnum.MIN_BIOMETRIC_TOKEN_LENGTH.asInt()) {
+            throw new BusinessException(ErrorCodeEnum.INVALID_BIOMETRIC_TOKEN);
+        }
     }
 
     private AuthSessionData createSessionResponse(AppUser user, String deviceId) {
         OffsetDateTime now = WibTimeUtil.nowWib();
-        long refreshDays = securityProperties.refreshExpDays() > 0 ? securityProperties.refreshExpDays() : 7L;
-
-        String sessionId = "ses_" + CryptoHashUtil.newUuid().substring(0, 32);
-        String refreshToken = CryptoHashUtil.randomTokenHex(32);
-        AuthSession session = new AuthSession(
-                sessionId,
-                user.getId(),
-                deviceId.trim(),
-                CryptoHashUtil.sha256Hex(refreshToken),
-                now,
-                now.plusDays(refreshDays)
-        );
-        sessionRepository.save(session);
+        IssuedSession issuedSession = createAndPersistSession(user, deviceId, now);
 
         String accessToken = jwtService.issueAccessToken(
                 user.getId(),
-                user.getEmailOrIdentifier(),
+                user.getEmail(),
                 user.getRole(),
-                sessionId
+                issuedSession.sessionId()
         );
 
         String displayName = user.getDisplayName() != null ? user.getDisplayName() : user.getFullName();
@@ -202,6 +210,30 @@ public class AuthService {
                 user.getPoinWondr(),
                 user.getRole()
         );
-        return new AuthSessionData(accessToken, refreshToken, jwtService.getAccessExpSeconds(), profile);
+        return new AuthSessionData(accessToken, issuedSession.rawRefreshToken(), jwtService.getAccessExpSeconds(), profile);
+    }
+
+    private IssuedSession createAndPersistSession(AppUser user, String deviceId, OffsetDateTime now) {
+        String sessionId = AuthTokenPrefixEnum.SESSION_ID.getPrefix()
+                + CryptoHashUtil.newUuid().substring(0, AuthSessionPolicyEnum.SESSION_UUID_LENGTH.asInt());
+        String rawRefreshToken = CryptoHashUtil.randomTokenHex(AuthSessionPolicyEnum.REFRESH_TOKEN_BYTES.asInt());
+        AuthSession session = new AuthSession();
+        session.setId(sessionId);
+        session.setUserId(user.getId());
+        session.setDeviceId(deviceId);
+        session.setRefreshTokenHash(CryptoHashUtil.sha256Hex(rawRefreshToken));
+        session.setCreatedAt(now);
+        session.setExpiresAt(now.plusDays(resolveRefreshExpDays()));
+        authSessionRepository.save(session);
+        return new IssuedSession(sessionId, rawRefreshToken);
+    }
+
+    private long resolveRefreshExpDays() {
+        return securityProperties.refreshExpDays() > 0
+                ? securityProperties.refreshExpDays()
+                : AuthSessionPolicyEnum.DEFAULT_REFRESH_EXP_DAYS.getValue();
+    }
+
+    private record IssuedSession(String sessionId, String rawRefreshToken) {
     }
 }

@@ -4,9 +4,9 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 
 public record LoginRequest(
-        @NotBlank(message = "Identifier wajib diisi.") String identifier,
-        @NotBlank(message = "PIN wajib diisi.")
-        @Pattern(regexp = "\\d{6}", message = "PIN harus 6 digit angka.") String pin,
-        @NotBlank(message = "Device ID wajib diisi.") String deviceId
+        @NotBlank(message = "Identifier is required.") String identifier,
+        @NotBlank(message = "PIN is required.")
+        @Pattern(regexp = "\\d{6}", message = "PIN must be 6 digits.") String pin,
+        @NotBlank(message = "Device ID is required.") String deviceId
 ) {
 }

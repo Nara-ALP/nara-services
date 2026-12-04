@@ -237,7 +237,7 @@ public class TransfersService {
                     FROM USERS u
                     JOIN ACCOUNTS a ON a.user_id = u.id AND a.status = 'ACTIVE'
                     JOIN BANKS b ON b.is_home_bank = 1 AND b.is_active = 1
-                    WHERE LOWER(u.email_or_identifier) = LOWER(?) AND u.status = 'ACTIVE'
+                    WHERE LOWER(u.email) = LOWER(?) AND u.status = 'ACTIVE'
                     ORDER BY a.is_primary DESC, a.created_at ASC
                     FETCH FIRST 1 ROWS ONLY
                     """,

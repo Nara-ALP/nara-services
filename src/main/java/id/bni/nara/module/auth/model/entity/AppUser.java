@@ -1,27 +1,39 @@
 package id.bni.nara.module.auth.model.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import id.bni.nara.module.auth.model.constants.UserRoleEnum;
+import id.bni.nara.module.auth.model.constants.UserStatusEnum;
+import jakarta.persistence.*;
+import jakarta.validation.constraints.NotBlank;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
 
 import java.time.OffsetDateTime;
 
 @Entity
 @Table(name = "USERS")
+@Getter
+@Setter
+@EqualsAndHashCode(onlyExplicitlyIncluded = true)
+@NoArgsConstructor
 public class AppUser {
 
+    @EqualsAndHashCode.Include
     @Id
-    @Column(name = "id", length = 36, nullable = false)
+    @Column(name = "id", nullable = false, length = 36)
     private String id;
 
-    @Column(name = "cif_number", length = 20, nullable = false)
+    @Column(name = "cif_number", nullable = false, unique = true, length = 20)
+    @NotBlank(message = "CIF number cannot be blank")
     private String cifNumber;
 
-    @Column(name = "email_or_identifier", length = 120, nullable = false)
-    private String emailOrIdentifier;
+    @Column(name = "email", nullable = false, unique = true, length = 120)
+    @NotBlank(message = "Email cannot be blank")
+    private String email;
 
-    @Column(name = "full_name", length = 120, nullable = false)
+    @Column(name = "full_name", nullable = false, length = 120)
+    @NotBlank(message = "Full name cannot be blank")
     private String fullName;
 
     @Column(name = "display_name", length = 60)
@@ -30,27 +42,15 @@ public class AppUser {
     @Column(name = "poin_wondr", nullable = false)
     private Integer poinWondr = 0;
 
-    @Column(name = "role", length = 20, nullable = false)
-    private String role = "CUSTOMER";
+    @Column(name = "role", nullable = false, length = 20)
+    private String role = UserRoleEnum.CUSTOMER.name();
 
-    @Column(name = "status", length = 16, nullable = false)
-    private String status = "ACTIVE";
+    @Column(name = "status", nullable = false, length = 16)
+    private String status = UserStatusEnum.ACTIVE.name();
 
     @Column(name = "created_at", nullable = false)
     private OffsetDateTime createdAt;
 
     @Column(name = "updated_at", nullable = false)
     private OffsetDateTime updatedAt;
-
-    public String getId() { return id; }
-    public String getCifNumber() { return cifNumber; }
-    public String getEmailOrIdentifier() { return emailOrIdentifier; }
-    public String getFullName() { return fullName; }
-    public String getDisplayName() { return displayName; }
-    public Integer getPoinWondr() { return poinWondr; }
-    public String getRole() { return role; }
-    public String getStatus() { return status; }
-    public void setStatus(String status) { this.status = status; }
-    public OffsetDateTime getUpdatedAt() { return updatedAt; }
-    public void setUpdatedAt(OffsetDateTime updatedAt) { this.updatedAt = updatedAt; }
 }

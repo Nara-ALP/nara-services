@@ -137,7 +137,7 @@ public class PrivacyService {
             );
         }
 
-        securityEventService.log(userId, "PRIVACY_CONSENT_UPDATED",
+        securityEventService.recordSecurityEvent(userId, "PRIVACY_CONSENT_UPDATED",
                 "{\"anomaly\":" + anomaly + ",\"wrapped\":" + wrapped + ",\"quest\":" + quest + "}");
         return getSettings(userId);
     }
@@ -149,7 +149,7 @@ public class PrivacyService {
                 "UPDATE USER_PRIVACY_CONSENTS SET memory_cleared_at = ?, updated_at = ? WHERE user_id = ?",
                 now, now, userId
         );
-        securityEventService.log(userId, "AI_MEMORY_CLEARED", "{}");
+        securityEventService.recordSecurityEvent(userId, "AI_MEMORY_CLEARED", "{}");
         return getSettings(userId);
     }
 }

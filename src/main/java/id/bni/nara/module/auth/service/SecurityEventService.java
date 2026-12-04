@@ -1,21 +1,26 @@
 package id.bni.nara.module.auth.service;
 
+import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
+@RequiredArgsConstructor
 public class SecurityEventService {
 
     private final JdbcTemplate jdbcTemplate;
 
-    public SecurityEventService(JdbcTemplate jdbcTemplate) {
-        this.jdbcTemplate = jdbcTemplate;
-    }
-
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void log(String userId, String sessionId, String draftId, String eventType, String ipAddress, String detailJson) {
+    public void recordSecurityEvent(
+            String userId,
+            String sessionId,
+            String draftId,
+            String eventType,
+            String ipAddress,
+            String detailJson
+    ) {
         jdbcTemplate.update(
                 """
                 INSERT INTO SECURITY_EVENTS (user_id, session_id, draft_id, event_type, ip_address, detail_json)
@@ -31,7 +36,7 @@ public class SecurityEventService {
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void log(String userId, String eventType, String detailJson) {
-        log(userId, null, null, eventType, null, detailJson);
+    public void recordSecurityEvent(String userId, String eventType, String detailJson) {
+        recordSecurityEvent(userId, null, null, eventType, null, detailJson);
     }
 }

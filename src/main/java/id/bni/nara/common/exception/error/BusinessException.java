@@ -1,10 +1,12 @@
 package id.bni.nara.common.exception.error;
 
 import id.bni.nara.common.constants.ErrorCodeEnum;
+import lombok.Getter;
 import org.springframework.http.HttpStatus;
 
 import java.util.Map;
 
+@Getter
 public class BusinessException extends RuntimeException {
 
     private final ErrorCodeEnum errorCode;
@@ -13,6 +15,10 @@ public class BusinessException extends RuntimeException {
 
     public BusinessException(ErrorCodeEnum errorCode) {
         this(errorCode.getHttpStatus(), errorCode, errorCode.getMessage(), Map.of());
+    }
+
+    public BusinessException(ErrorCodeEnum errorCode, Map<String, Object> details) {
+        this(errorCode.getHttpStatus(), errorCode, errorCode.getMessage(), details);
     }
 
     public BusinessException(ErrorCodeEnum errorCode, Throwable cause) {
@@ -41,15 +47,4 @@ public class BusinessException extends RuntimeException {
         this.details = details == null ? Map.of() : details;
     }
 
-    public ErrorCodeEnum getErrorCode() {
-        return errorCode;
-    }
-
-    public HttpStatus getHttpStatus() {
-        return httpStatus;
-    }
-
-    public Map<String, Object> getDetails() {
-        return details;
-    }
 }
