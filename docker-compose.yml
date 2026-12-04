@@ -2,9 +2,12 @@ name: nara
 
 services:
   oracle-db:
-    image: gvenzl/oracle-free:${ORACLE_IMAGE_TAG:-23.26.4}
+    # Varian -slim adalah image Oracle 23ai Free paling ringan (tanpa komponen non-relasional seperti MLE/Spatial/Multimedia).
+    # Opsi lain di .env: ORACLE_IMAGE_TAG=23.26.4-slim-faststart untuk startup pertama jauh lebih cepat (image sedikit lebih besar).
+    image: gvenzl/oracle-free:${ORACLE_IMAGE_TAG:-23.26.4-slim}
     container_name: nara-oracle-db
     restart: unless-stopped
+    shm_size: ${ORACLE_SHM_SIZE:-1g}
     environment:
       # Password SYS/SYSTEM (admin). Hanya dibaca saat inisialisasi pertama.
       ORACLE_PASSWORD: ${ORACLE_SYS_PASSWORD:?Set ORACLE_SYS_PASSWORD di file .env}
@@ -19,7 +22,7 @@ services:
       - oracle-data:/opt/oracle/oradata
     healthcheck:
       test: ["CMD", "healthcheck.sh"]
-      interval: 10s
+      interval: 30s
       timeout: 5s
       retries: 10
       start_period: 180s
@@ -28,8 +31,9 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "2"
-          memory: 3g
+          # Oracle Free butuh minimal 2g untuk SGA+PGA; 2560m memberi headroom aman bagi listener/OS agar tidak OOM.
+          cpus: "${ORACLE_CPU_LIMIT:-1.5}"
+          memory: ${ORACLE_MEMORY_LIMIT:-2560m}
     stop_grace_period: 60s
     logging:
       driver: json-file

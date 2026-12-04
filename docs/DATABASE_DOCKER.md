@@ -1,6 +1,6 @@
 # Menjalankan Database Lokal (Docker Compose)
 
-Database: **Oracle Database 23ai Free** (`gvenzl/oracle-free:23.26.4`), PDB `FREEPDB1`, user aplikasi `NARA_APP`.
+Database: **Oracle Database 23ai Free** (`gvenzl/oracle-free:23.26.4-slim`), PDB `FREEPDB1`, user aplikasi `NARA_APP`.
 Skema dibuat oleh **Flyway** saat backend start (`V1`–`V3`, plus seed demo di profile `dev`), jadi tidak ada init script SQL di container.
 
 ## 1. Setup pertama kali
@@ -56,10 +56,10 @@ docker compose exec oracle-db sqlplus NARA_APP/"<password>"@FREEPDB1
 
 ## Catatan best practice yang diterapkan
 
-- Tag image di-pin ke versi patch (`23.26.4`), bukan `latest`.
+- Tag image di-pin ke versi patch ringan (`23.26.4-slim`, tanpa komponen non-relasional), bukan `latest` (opsi `23.26.4-slim-faststart` tersedia di `.env` bila ingin cold-start lebih cepat).
 - Data di named volume `nara-oracle-data` (aman dari `docker compose down` tanpa `-v`).
 - Kredensial dari `.env` (wajib diisi; compose gagal dengan pesan jelas bila kosong), tidak hard-code.
 - Port hanya di-bind ke `127.0.0.1`, tidak terbuka ke jaringan.
-- Healthcheck bawaan image + `start_period` untuk inisialisasi pertama.
-- Batas resource sesuai limit Oracle Free (2 CPU, 2 GB RAM DB), rotasi log, `restart: unless-stopped`, dan `stop_grace_period` agar shutdown bersih.
+- Healthcheck bawaan image dengan interval `30s` + `start_period` untuk inisialisasi pertama.
+- Batas resource ringan sesuai kebutuhan minimum Oracle Free (`1.5` CPU, `2.5 GB` RAM dengan `shm_size: 1g`, dapat disesuaikan via `ORACLE_CPU_LIMIT` / `ORACLE_MEMORY_LIMIT` / `ORACLE_SHM_SIZE` di `.env`), rotasi log, `restart: unless-stopped`, dan `stop_grace_period` agar shutdown bersih.
 - Password `ORACLE_*`/`APP_USER*` hanya dibaca saat inisialisasi pertama. Untuk mengganti password setelahnya, pakai `ALTER USER` atau reset volume.
