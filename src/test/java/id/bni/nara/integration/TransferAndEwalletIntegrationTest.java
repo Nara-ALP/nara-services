@@ -43,7 +43,7 @@ class TransferAndEwalletIntegrationTest {
         MvcResult login = mockMvc.perform(post("/api/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"identifier":"nara.demo@example.com","pin":"123456","deviceId":"dev-tx-01"}
+                                {"email":"nara.demo@example.com","pin":"123456","deviceId":"dev-tx-01"}
                                 """))
                 .andExpect(status().isOk())
                 .andReturn();

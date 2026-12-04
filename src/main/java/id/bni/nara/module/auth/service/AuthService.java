@@ -31,6 +31,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
+import java.util.Map;
 
 @Slf4j
 @Service
@@ -50,18 +51,11 @@ public class AuthService {
         String deviceId = request.deviceId().trim();
         log.info("[AuthLogin] Initiating PIN login. Device ID: {}", deviceId);
 
-        AppUser user = appUserRepository.findByEmailIgnoreCase(request.identifier().trim())
+        AppUser user = appUserRepository.findByEmailIgnoreCase(request.email().trim())
                 .orElseThrow(() -> new BusinessException(ErrorCodeEnum.INVALID_CREDENTIALS));
 
         validateActiveUser(user);
-        pinVerificationService.verifyPinOrThrow(
-                user.getId(),
-                request.pin(),
-                null,
-                null,
-                ipAddress,
-                true
-        );
+        pinVerificationService.verifyPinOrThrow(user.getId(), request.pin(), null, null, ipAddress, true);
 
         AuthSessionData response = createSessionResponse(user, deviceId);
         log.info("[AuthLogin] PIN login successful. User ID: {}, Role: {}", user.getId(), user.getRole());
@@ -77,19 +71,21 @@ public class AuthService {
         validateBiometricToken(token);
 
         String candidateHash = CryptoHashUtil.sha256Hex(deviceId + ":" + token);
-        UserCredential matched = userCredentialRepository.findAll().stream()
-                .filter(c -> candidateHash.equals(c.getBiometricTokenHash()))
-                .findFirst()
+        UserCredential matched = userCredentialRepository.findByBiometricTokenHash(candidateHash)
                 .orElseThrow(() -> new BusinessException(ErrorCodeEnum.BIOMETRIC_DEVICE_NOT_ENROLLED));
+
+        validatePinNotLocked(matched);
 
         AppUser user = appUserRepository.findById(matched.getUserId())
                 .orElseThrow(() -> new BusinessException(ErrorCodeEnum.USER_NOT_FOUND));
 
         validateActiveUser(user);
 
-        securityEventService.recordSecurityEvent(user.getId(), null, null,
+        securityEventService.recordSecurityEvent(
+                user.getId(), null, null,
                 SecurityEventTypeEnum.LOGIN_BIOMETRIC.name(), ipAddress,
-                "{\"deviceId\":\"" + deviceId + "\"}");
+                Map.of("deviceId", deviceId)
+        );
 
         AuthSessionData response = createSessionResponse(user, deviceId);
         log.info("[AuthBiometric] Biometric login successful. User ID: {}, Role: {}", user.getId(), user.getRole());
@@ -109,18 +105,20 @@ public class AuthService {
         credential.setUpdatedAt(WibTimeUtil.nowWib());
         userCredentialRepository.save(credential);
 
-        securityEventService.recordSecurityEvent(userId, null, null,
+        securityEventService.recordSecurityEvent(
+                userId, null, null,
                 SecurityEventTypeEnum.BIOMETRIC_ENROLLED.name(), ipAddress,
-                "{\"deviceId\":\"" + deviceId + "\"}");
+                Map.of("deviceId", deviceId)
+        );
         log.info("[AuthBiometricEnroll] Biometric token enrolled successfully. User ID: {}", userId);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = BusinessException.class)
     public RefreshTokenData refresh(RefreshTokenRequest request, String ipAddress) {
         String rawRefresh = request.refreshToken().trim();
         String hash = CryptoHashUtil.sha256Hex(rawRefresh);
 
-        AuthSession existing = authSessionRepository.findByRefreshTokenHash(hash)
+        AuthSession existing = authSessionRepository.findByRefreshTokenHashForUpdate(hash)
                 .orElseThrow(() -> new BusinessException(ErrorCodeEnum.INVALID_REFRESH_TOKEN));
 
         OffsetDateTime now = WibTimeUtil.nowWib();
@@ -128,8 +126,10 @@ public class AuthService {
             log.warn("[AuthRefresh] Refresh token replay detected. Revoking all active sessions. User ID: {}, Session ID: {}",
                     existing.getUserId(), existing.getId());
             authSessionRepository.revokeAllActiveByUserId(existing.getUserId(), now);
-            securityEventService.recordSecurityEvent(existing.getUserId(), existing.getId(), null,
-                    SecurityEventTypeEnum.REFRESH_REPLAY_DETECTED.name(), ipAddress, "{}");
+            securityEventService.recordSecurityEvent(
+                    existing.getUserId(), existing.getId(), null,
+                    SecurityEventTypeEnum.REFRESH_REPLAY_DETECTED.name(), ipAddress, Map.of()
+            );
             throw new BusinessException(ErrorCodeEnum.SESSION_INVALID);
         }
         if (existing.getExpiresAt().isBefore(now)) {
@@ -138,6 +138,8 @@ public class AuthService {
 
         AppUser user = appUserRepository.findById(existing.getUserId())
                 .orElseThrow(() -> new BusinessException(ErrorCodeEnum.USER_NOT_FOUND));
+
+        validateActiveUser(user);
 
         existing.setRevokedAt(now);
         authSessionRepository.save(existing);
@@ -172,13 +174,27 @@ public class AuthService {
                 }
             });
         }
-        securityEventService.recordSecurityEvent(principal.userId(), principal.sessionId(), null,
-                SecurityEventTypeEnum.LOGOUT.name(), ipAddress, "{}");
+        securityEventService.recordSecurityEvent(
+                principal.userId(), principal.sessionId(), null,
+                SecurityEventTypeEnum.LOGOUT.name(), ipAddress, Map.of()
+        );
     }
 
     private void validateActiveUser(AppUser user) {
         if (!UserStatusEnum.ACTIVE.name().equals(user.getStatus())) {
             throw new BusinessException(ErrorCodeEnum.ACCOUNT_INACTIVE);
+        }
+    }
+
+    private void validatePinNotLocked(UserCredential credential) {
+        OffsetDateTime lockedUntil = credential.getPinLockedUntil();
+        if (lockedUntil != null && lockedUntil.isAfter(WibTimeUtil.nowWib())) {
+            log.warn("[AuthBiometric] Biometric login blocked because PIN is locked. User ID: {}",
+                    credential.getUserId());
+            throw new BusinessException(
+                    ErrorCodeEnum.PIN_LOCKED,
+                    Map.of("lockedUntil", WibTimeUtil.toIsoWib(lockedUntil))
+            );
         }
     }
 
@@ -217,6 +233,7 @@ public class AuthService {
         String sessionId = AuthTokenPrefixEnum.SESSION_ID.getPrefix()
                 + CryptoHashUtil.newUuid().substring(0, AuthSessionPolicyEnum.SESSION_UUID_LENGTH.asInt());
         String rawRefreshToken = CryptoHashUtil.randomTokenHex(AuthSessionPolicyEnum.REFRESH_TOKEN_BYTES.asInt());
+
         AuthSession session = new AuthSession();
         session.setId(sessionId);
         session.setUserId(user.getId());
@@ -225,6 +242,7 @@ public class AuthService {
         session.setCreatedAt(now);
         session.setExpiresAt(now.plusDays(resolveRefreshExpDays()));
         authSessionRepository.save(session);
+
         return new IssuedSession(sessionId, rawRefreshToken);
     }
 

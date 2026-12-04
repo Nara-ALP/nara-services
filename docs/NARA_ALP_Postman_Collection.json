@@ -226,7 +226,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"identifier\": \"{{customerIdentifier}}\",\n  \"pin\": \"{{customerPin}}\",\n  \"deviceId\": \"{{deviceId}}\"\n}",
+              "raw": "{\n  \"email\": \"{{customerIdentifier}}\",\n  \"pin\": \"{{customerPin}}\",\n  \"deviceId\": \"{{deviceId}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -297,7 +297,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"identifier\": \"{{adminIdentifier}}\",\n  \"pin\": \"{{adminPin}}\",\n  \"deviceId\": \"{{adminDeviceId}}\"\n}",
+              "raw": "{\n  \"email\": \"{{adminIdentifier}}\",\n  \"pin\": \"{{adminPin}}\",\n  \"deviceId\": \"{{adminDeviceId}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -3884,7 +3884,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"identifier\": \"\",\n  \"pin\": \"12\",\n  \"deviceId\": \"\"\n}",
+              "raw": "{\n  \"email\": \"\",\n  \"pin\": \"12\",\n  \"deviceId\": \"\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -3910,7 +3910,7 @@
                   "});",
                   "pm.test('validationErrors berisi field yang salah', () => {",
                   "  const fields = json.error.validationErrors.map(v => v.field);",
-                  "  pm.expect(fields).to.include.members(['identifier', 'pin', 'deviceId']);",
+                  "  pm.expect(fields).to.include.members(['email', 'pin', 'deviceId']);",
                   "});",
                   "pm.test('rejectedValue PIN tidak dibocorkan', () => {",
                   "  const pin = json.error.validationErrors.find(v => v.field === 'pin');",
@@ -4119,7 +4119,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"identifier\": \"{{customerIdentifier}}\",\n  \"pin\": \"000000\",\n  \"deviceId\": \"{{deviceId}}\"\n}",
+              "raw": "{\n  \"email\": \"{{customerIdentifier}}\",\n  \"pin\": \"000000\",\n  \"deviceId\": \"{{deviceId}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"

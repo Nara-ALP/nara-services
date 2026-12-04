@@ -42,7 +42,7 @@ class AuthAndRbacIntegrationTest {
         MvcResult custRes = mockMvc.perform(post("/api/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"identifier":"nara.demo@example.com","pin":"123456","deviceId":"dev-it-01"}
+                                {"email":"nara.demo@example.com","pin":"123456","deviceId":"dev-it-01"}
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
@@ -65,8 +65,9 @@ class AuthAndRbacIntegrationTest {
                         .content("{\"refreshToken\":\"" + custRefresh + "\"}"))
                 .andExpect(status().isOk())
                 .andReturn();
-        String rotatedRefresh = objectMapper.readTree(refRes.getResponse().getContentAsString())
-                .path("data").path("refreshToken").asString();
+        JsonNode refJson = objectMapper.readTree(refRes.getResponse().getContentAsString());
+        String rotatedAccess = refJson.path("data").path("accessToken").asString();
+        String rotatedRefresh = refJson.path("data").path("refreshToken").asString();
         assertThat(rotatedRefresh).isNotEqualTo(custRefresh);
 
         mockMvc.perform(post("/api/v1/auth/refresh")
@@ -74,16 +75,38 @@ class AuthAndRbacIntegrationTest {
                         .content("{\"refreshToken\":\"" + custRefresh + "\"}"))
                 .andExpect(status().isUnauthorized());
 
-        // 4. Logout succeeds
+        // Replay detection revoked all active sessions; both old & rotated access tokens are rejected immediately
         mockMvc.perform(post("/api/v1/auth/logout")
                         .header("Authorization", "Bearer " + custAccess))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/v1/auth/logout")
+                        .header("Authorization", "Bearer " + rotatedAccess))
+                .andExpect(status().isUnauthorized());
+
+        // 4. Fresh login + logout succeeds, and logged-out access token is rejected immediately
+        MvcResult freshCustRes = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email":"nara.demo@example.com","pin":"123456","deviceId":"dev-it-01"}
+                                """))
+                .andExpect(status().isOk())
+                .andReturn();
+        String freshAccess = objectMapper.readTree(freshCustRes.getResponse().getContentAsString())
+                .path("data").path("accessToken").asString();
+
+        mockMvc.perform(post("/api/v1/auth/logout")
+                        .header("Authorization", "Bearer " + freshAccess))
                 .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/v1/auth/logout")
+                        .header("Authorization", "Bearer " + freshAccess))
+                .andExpect(status().isUnauthorized());
 
         // 5. Login as ADMIN & verify /admin/** succeeds (200 OK)
         MvcResult adminRes = mockMvc.perform(post("/api/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"identifier":"admin.bni@example.com","pin":"654321","deviceId":"dev-admin-01"}
+                                {"email":"admin.bni@example.com","pin":"654321","deviceId":"dev-admin-01"}
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.user.role").value("ADMIN"))
@@ -115,7 +138,7 @@ class AuthAndRbacIntegrationTest {
             mockMvc.perform(post("/api/v1/auth/login")
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
-                                    {"identifier":"nara.demo@example.com","pin":"000000","deviceId":"dev-it-02"}
+                                    {"email":"nara.demo@example.com","pin":"000000","deviceId":"dev-it-02"}
                                     """))
                     .andExpect(status().isUnauthorized())
                     .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.INVALID_PIN.getCode()))
@@ -126,7 +149,7 @@ class AuthAndRbacIntegrationTest {
         mockMvc.perform(post("/api/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"identifier":"nara.demo@example.com","pin":"000000","deviceId":"dev-it-02"}
+                                {"email":"nara.demo@example.com","pin":"000000","deviceId":"dev-it-02"}
                                 """))
                 .andExpect(status().isLocked())
                 .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.PIN_LOCKED.getCode()))
@@ -136,7 +159,7 @@ class AuthAndRbacIntegrationTest {
         mockMvc.perform(post("/api/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"identifier":"nara.demo@example.com","pin":"123456","deviceId":"dev-it-02"}
+                                {"email":"nara.demo@example.com","pin":"123456","deviceId":"dev-it-02"}
                                 """))
                 .andExpect(status().isLocked())
                 .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.PIN_LOCKED.getCode()));
@@ -145,7 +168,7 @@ class AuthAndRbacIntegrationTest {
         MvcResult adminRes = mockMvc.perform(post("/api/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"identifier":"admin.bni@example.com","pin":"654321","deviceId":"dev-admin-01"}
+                                {"email":"admin.bni@example.com","pin":"654321","deviceId":"dev-admin-01"}
                                 """))
                 .andExpect(status().isOk())
                 .andReturn();
@@ -163,7 +186,7 @@ class AuthAndRbacIntegrationTest {
         MvcResult custRes = mockMvc.perform(post("/api/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"identifier":"nara.demo@example.com","pin":"123456","deviceId":"wondr-rn-device-001"}
+                                {"email":"nara.demo@example.com","pin":"123456","deviceId":"wondr-rn-device-001"}
                                 """))
                 .andExpect(status().isOk())
                 .andReturn();

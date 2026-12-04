@@ -106,7 +106,7 @@ public class PinVerificationService {
                 pinVerificationContext.draftId(),
                 eventType.name(),
                 pinVerificationContext.ipAddress(),
-                "{\"remainingAttempts\":" + remaining + "}"
+                Map.of("remainingAttempts", remaining)
         );
         log.warn("[PinVerification] Invalid PIN entered. User ID: {}, Remaining attempts: {}",
                 pinVerificationContext.userId(), remaining);
@@ -134,7 +134,7 @@ public class PinVerificationService {
                 context.draftId(),
                 SecurityEventTypeEnum.PIN_LOCKED.name(),
                 context.ipAddress(),
-                "{\"failedCount\":" + failedCount + "}"
+                Map.of("failedCount", failedCount)
         );
         log.warn("[PinVerification] Max PIN failures reached; locking PIN and revoking sessions. User ID: {}",
                 context.userId());
@@ -161,7 +161,7 @@ public class PinVerificationService {
                 context.draftId(),
                 eventType.name(),
                 context.ipAddress(),
-                "{\"method\":\"PIN\"}"
+                Map.of("method", "PIN")
         );
         log.info("[PinVerification] PIN verified successfully. User ID: {}, Event: {}",
                 context.userId(), eventType.name());

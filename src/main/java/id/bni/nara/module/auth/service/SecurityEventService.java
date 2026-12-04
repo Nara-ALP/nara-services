@@ -5,12 +5,16 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
 public class SecurityEventService {
 
     private final JdbcTemplate jdbcTemplate;
+    private final ObjectMapper objectMapper;
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordSecurityEvent(
@@ -19,7 +23,7 @@ public class SecurityEventService {
             String draftId,
             String eventType,
             String ipAddress,
-            String detailJson
+            Map<String, Object> detail
     ) {
         jdbcTemplate.update(
                 """
@@ -31,12 +35,19 @@ public class SecurityEventService {
                 draftId,
                 eventType,
                 ipAddress,
-                detailJson
+                serializeDetail(detail)
         );
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void recordSecurityEvent(String userId, String eventType, String detailJson) {
-        recordSecurityEvent(userId, null, null, eventType, null, detailJson);
+    public void recordSecurityEvent(String userId, String eventType, Map<String, Object> detail) {
+        recordSecurityEvent(userId, null, null, eventType, null, detail);
+    }
+
+    private String serializeDetail(Map<String, Object> detail) {
+        if (detail == null || detail.isEmpty()) {
+            return "{}";
+        }
+        return objectMapper.writeValueAsString(detail);
     }
 }

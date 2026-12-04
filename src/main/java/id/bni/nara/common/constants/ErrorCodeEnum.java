@@ -17,7 +17,7 @@ public enum ErrorCodeEnum {
     INSUFFICIENT_BALANCE("NARA-4007", "Insufficient account balance.", HttpStatus.UNPROCESSABLE_CONTENT),
     PIN_LOCKED("NARA-4008", "Your PIN is temporarily locked.", HttpStatus.LOCKED),
     RATE_LIMITED("NARA-4009", "Too many requests. Please wait a moment before trying again.", HttpStatus.TOO_MANY_REQUESTS),
-    INVALID_CREDENTIALS("NARA-4010", "Invalid identifier or PIN.", HttpStatus.UNAUTHORIZED),
+    INVALID_CREDENTIALS("NARA-4010", "Invalid email or PIN.", HttpStatus.UNAUTHORIZED),
     ACCOUNT_INACTIVE("NARA-4011", "Account is inactive or locked. Please contact BNI support.", HttpStatus.FORBIDDEN),
     INVALID_BIOMETRIC_TOKEN("NARA-4012", "Invalid biometric token.", HttpStatus.UNAUTHORIZED),
     BIOMETRIC_DEVICE_NOT_ENROLLED("NARA-4013", "Device is not enrolled for biometric login. Please log in with PIN.", HttpStatus.UNAUTHORIZED),

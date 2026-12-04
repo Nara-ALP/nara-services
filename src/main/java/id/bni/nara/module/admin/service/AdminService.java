@@ -11,6 +11,7 @@ import id.bni.nara.module.admin.model.dto.response.CategoryVolumeDto;
 import id.bni.nara.module.admin.model.dto.response.SecurityEventItemDto;
 import id.bni.nara.module.admin.model.dto.response.TierBreakdownDto;
 import id.bni.nara.module.admin.model.dto.response.UserStatusUpdateResultDto;
+import id.bni.nara.module.auth.model.constants.UserStatusEnum;
 import id.bni.nara.module.auth.service.SecurityEventService;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -19,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
 import java.time.OffsetDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -157,8 +159,17 @@ public class AdminService {
                     Timestamp.from(WibTimeUtil.nowWib().toInstant()), targetUserId
             );
         }
-        securityEventService.recordSecurityEvent(targetUserId, "ADMIN_STATUS_UPDATED",
-                "{\"adminId\":\"" + adminId + "\",\"status\":\"" + req.status() + "\",\"unlockPin\":" + req.unlockPin() + "}");
+        if (!UserStatusEnum.ACTIVE.name().equals(req.status())) {
+            jdbcTemplate.update(
+                    "UPDATE AUTH_SESSIONS SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+                    Timestamp.from(WibTimeUtil.nowWib().toInstant()), targetUserId
+            );
+        }
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("adminId", adminId);
+        detail.put("status", req.status());
+        detail.put("unlockPin", req.unlockPin());
+        securityEventService.recordSecurityEvent(targetUserId, "ADMIN_STATUS_UPDATED", detail);
         return new UserStatusUpdateResultDto(targetUserId, req.status(), req.unlockPin());
     }
 }

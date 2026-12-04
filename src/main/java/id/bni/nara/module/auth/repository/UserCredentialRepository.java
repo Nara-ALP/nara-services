@@ -14,4 +14,6 @@ public interface UserCredentialRepository extends JpaRepository<UserCredential, 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT c FROM UserCredential c WHERE c.userId = :userId")
     Optional<UserCredential> findByUserIdForUpdate(@Param("userId") String userId);
+
+    Optional<UserCredential> findByBiometricTokenHash(String biometricTokenHash);
 }
