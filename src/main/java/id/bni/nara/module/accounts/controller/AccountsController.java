@@ -8,6 +8,7 @@ import id.bni.nara.module.accounts.model.dto.response.GrowthOverviewDataDto;
 import id.bni.nara.module.accounts.model.dto.response.PromoItemDto;
 import id.bni.nara.module.accounts.service.AccountsService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -41,7 +42,8 @@ public class AccountsController {
     }
 
     @GetMapping("/promos")
-    @Operation(summary = "Daftar promo pre-login atau dashboard")
+    @SecurityRequirements
+    @Operation(summary = "Daftar promo pre-login atau dashboard (publik)")
     public ApiResponse<List<PromoItemDto>> getPromos(
             @RequestParam(defaultValue = "prelogin") String placement
     ) {

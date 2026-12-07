@@ -24,24 +24,28 @@ public class CompatController {
     }
 
     @PostMapping("/assistant/recurring")
+    @Operation(summary = "Buat jadwal transaksi rutin (prototype stub - 503 FEATURE_MAINTENANCE)", deprecated = true)
     public ApiResponse<Map<String, Object>> createRecurring(@RequestBody Map<String, Object> body) {
         throw new BusinessException(ErrorCodeEnum.FEATURE_MAINTENANCE,
                 "Penjadwalan transaksi rutin otomatis belum diaktifkan pada MVP saat ini.");
     }
 
     @PostMapping("/assistant/split-bill")
+    @Operation(summary = "Buat split bill (prototype stub - 503 FEATURE_MAINTENANCE)", deprecated = true)
     public ApiResponse<Map<String, Object>> createSplitBill(@RequestBody Map<String, Object> body) {
         throw new BusinessException(ErrorCodeEnum.FEATURE_MAINTENANCE,
                 "Fitur Split Bill tersedia sebagai konsep prototype dan belum aktif di environment produksi.");
     }
 
     @PostMapping("/assistant/split-bill/scan-receipt")
+    @Operation(summary = "OCR struk split bill (prototype stub - 503 FEATURE_MAINTENANCE)", deprecated = true)
     public ApiResponse<Map<String, Object>> scanReceipt(@RequestBody(required = false) Map<String, Object> body) {
         throw new BusinessException(ErrorCodeEnum.FEATURE_MAINTENANCE,
                 "OCR Struk Split Bill berada di luar lingkup MVP produksi.");
     }
 
     @PostMapping("/qris/pay")
+    @Operation(summary = "Pembayaran kasir QRIS (prototype stub - 503 FEATURE_MAINTENANCE)", deprecated = true)
     public ApiResponse<Map<String, Object>> qrisPay(@RequestBody Map<String, Object> body) {
         throw new BusinessException(ErrorCodeEnum.FEATURE_MAINTENANCE,
                 "Pembayaran kasir QRIS hadir sebagai konsep bisnis ekosistem dan belum diaktifkan pada MVP.");

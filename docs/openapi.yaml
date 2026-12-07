@@ -1,0 +1,2567 @@
+openapi: 3.0.3
+info:
+  title: NARA (Sahabat Wondr) REST API
+  version: 1.0.0
+  description: |
+    Backend REST API resmi untuk ekosistem **NARA (Sahabat Wondr)** berbasis Java 25, Spring Boot 4.2.0, dan Oracle Database 23ai Free.
+
+    ### Standar Kontrak & Keamanan
+    - **Response Envelope:** Seluruh endpoint (kecuali `/v3/api-docs`, `/swagger-ui/**`, dan `/actuator/health`) membungkus hasil dalam `ApiResponse<T>`.
+    - **Autentikasi & Sesi:** Bearer JWT Access Token (default 15 menit) dengan validasi real-time `AUTH_SESSIONS` (tidak revoked/expired) dan `USERS.status = ACTIVE` pada setiap request.
+    - **Refresh Token Rotation:** Single-use opaque refresh token (default 7 hari) dengan row-level lock (`FOR UPDATE`) dan *replay detection* yang otomatis mencabut seluruh sesi aktif pengguna bila token lama dipakai ulang.
+    - **HITL & Atomicity:** Transfer & Top-Up E-Wallet wajib melewati draft 5 menit (`inquiryToken`), header `Idempotency-Key`, serta verifikasi PIN 6-digit (lockout 3× salah selama 15 menit yang juga memblokir login biometrik).
+    - **Rate Limiting:** Diterapkan pada `POST` sensitif (`/auth/login`, `/auth/biometric`: 20 req/menit; `/transfers/inquiry`: 40 req/menit; `/transfers/execute`, `/assistant/topup-bill/execute`: 15 req/menit).
+  contact:
+    name: Tim NARA ALP
+  license:
+    name: Internal BNI NARA ALP
+
+servers:
+  - url: http://localhost:8080
+    description: Local Development Server
+
+tags:
+  - name: Authentication
+    description: Login PIN/Biometrik, Refresh Token Rotation, & Logout
+  - name: Accounts, Promos & Growth
+    description: Rekening nasabah, ringkasan E-Wallet, promo, & katalog produk Growth
+  - name: Transfers & Recipients
+    description: CRUD Penerima, Daftar Bank, Inquiry Draft 5m, & Eksekusi Atomik HITL
+  - name: Transaction History (Bukti Transaksi)
+    description: Riwayat mutasi terfilter multi-dimensi
+  - name: Insight & Financial Recap
+    description: Highlight produk, Rekap Keuanganmu deterministik, & drill-down kategori
+  - name: Sahabat Wondr Assistant (MVP-01..04)
+    description: Chat NLU, 4 Pengaman HITL, Voice Stateless, & Top-Up E-Wallet
+  - name: wondr Wrapped (MVP-05)
+    description: Kilas finansial 6-slide deterministik bulanan
+  - name: Gamification & Rewards (MVP-06)
+    description: RPG Profile, Dual-Track Quest, 3 Pinned Badges, & Reward Voucher
+  - name: AI Privacy Vault (UU PDP)
+    description: Kontrol izin pemrosesan data AI & jejak audit UU PDP No. 27/2022
+  - name: Admin Analytics & RBAC
+    description: Dashboard analitik, AI routing metrics, & audit keamanan (Khusus ADMIN)
+  - name: Prototype Compatibility
+    description: Fallback aman untuk fitur prototype di luar MVP inti (Split Bill, Jadwal Rutin, QRIS)
+
+security:
+  - bearerAuth: []
+
+paths:
+  # ==================== 1. AUTHENTICATION ====================
+  /api/v1/auth/login:
+    post:
+      tags: [Authentication]
+      summary: Login dengan email dan PIN 6-digit
+      description: Rate limit 20 req/menit per IP. Lockout 15 menit setelah 3× salah PIN.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Login berhasil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AuthSessionData'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/auth/biometric:
+    post:
+      tags: [Authentication]
+      summary: Login biometrik dengan device-bound biometricToken
+      description: Rate limit 20 req/menit per IP. Ditolak (`423 PIN_LOCKED`) jika PIN sedang terkunci.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BiometricLoginRequest'
+      responses:
+        '200':
+          description: Login biometrik berhasil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AuthSessionData'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/auth/biometric/enroll:
+    post:
+      tags: [Authentication]
+      summary: Daftarkan device-bound biometricToken untuk sesi aktif
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BiometricEnrollRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/SuccessVoid'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/auth/refresh:
+    post:
+      tags: [Authentication]
+      summary: Rotasi refresh token dan terbitkan access token baru
+      description: Single-use token dengan row-level lock (`FOR UPDATE`). Pemakaian ulang token lama mencabut seluruh sesi aktif user.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshTokenRequest'
+      responses:
+        '200':
+          description: Token berhasil dirotasi
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/RefreshTokenData'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Authentication]
+      summary: Logout dan cabut sesi aktif
+      responses:
+        '200':
+          $ref: '#/components/responses/SuccessVoid'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ==================== 2. ACCOUNTS, PROMOS & GROWTH ====================
+  /api/v1/accounts:
+    get:
+      tags: [Accounts, Promos & Growth]
+      summary: Daftar rekening milik nasabah terautentikasi
+      responses:
+        '200':
+          description: Daftar rekening berhasil diambil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/AccountItemDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/ewallets/summary:
+    get:
+      tags: [Accounts, Promos & Growth]
+      summary: Ringkasan e-wallet tertaut milik nasabah
+      responses:
+        '200':
+          description: Daftar e-wallet berhasil diambil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/EwalletSummaryItemDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/promos:
+    get:
+      tags: [Accounts, Promos & Growth]
+      summary: Daftar promo pre-login atau dashboard (publik)
+      security: []
+      parameters:
+        - name: placement
+          in: query
+          required: false
+          schema:
+            type: string
+            default: prelogin
+            enum: [prelogin, dashboard]
+      responses:
+        '200':
+          description: Daftar promo berhasil diambil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/PromoItemDto'
+
+  /api/v1/growth/overview:
+    get:
+      tags: [Accounts, Promos & Growth]
+      summary: Portofolio dan katalog produk tabungan/investasi Growth
+      responses:
+        '200':
+          description: Ringkasan Growth berhasil diambil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/GrowthOverviewDataDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ==================== 3. TRANSFERS & RECIPIENTS ====================
+  /api/v1/transfers/banks:
+    get:
+      tags: [Transfers & Recipients]
+      summary: Daftar bank tujuan yang didukung
+      responses:
+        '200':
+          description: Daftar bank berhasil diambil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/BankItemDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/transfers/recipients:
+    get:
+      tags: [Transfers & Recipients]
+      summary: Daftar penerima (tab saved atau recent) dengan pencarian
+      parameters:
+        - name: tab
+          in: query
+          required: false
+          schema:
+            type: string
+            default: saved
+            enum: [saved, recent]
+        - name: q
+          in: query
+          required: false
+          description: Kata kunci pencarian nama/alias/nomor rekening
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Daftar penerima berhasil diambil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/RecipientsListDataDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Transfers & Recipients]
+      summary: Simpan penerima baru ke buku kontak
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveRecipientRequest'
+      responses:
+        '201':
+          description: Penerima berhasil disimpan
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/SaveRecipientDataDto'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/transfers/recipients/{recipientId}:
+    delete:
+      tags: [Transfers & Recipients]
+      summary: Soft delete penerima dari daftar tersimpan
+      parameters:
+        - name: recipientId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/SuccessVoid'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/transfers/inquiry:
+    post:
+      tags: [Transfers & Recipients]
+      summary: Inquiry rekening atau proxy BI-Fast dan buat single-use draft 5 menit
+      description: Rate limit 40 req/menit per user.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferInquiryRequest'
+      responses:
+        '200':
+          description: Inquiry berhasil dan draft 5 menit dibuat
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TransferInquiryDataDto'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/transfers/execute:
+    post:
+      tags: [Transfers & Recipients]
+      summary: Eksekusi transfer atomik dengan Idempotency-Key, PIN HITL, & SELECT FOR UPDATE
+      description: Rate limit 15 req/menit per user. Memerlukan header `Idempotency-Key` untuk mencegah debit ganda.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferExecuteRequest'
+      responses:
+        '200':
+          description: Transfer berhasil dieksekusi (atau mengembalikan resi idempoten)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TransferReceiptDataDto'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  # ==================== 4. TRANSACTION HISTORY ====================
+  /api/v1/transactions/history:
+    get:
+      tags: [Transaction History (Bukti Transaksi)]
+      summary: Daftar Bukti Transaksi dengan filter periode, sumber dana, metode, dan status
+      parameters:
+        - name: month
+          in: query
+          schema:
+            type: string
+            example: "2026-11"
+        - name: sourceIds
+          in: query
+          description: Daftar ID rekening dipisah koma (atau ALL)
+          schema:
+            type: string
+        - name: periodPreset
+          in: query
+          schema:
+            type: string
+        - name: startDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: endDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: methods
+          in: query
+          schema:
+            type: string
+        - name: statuses
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Riwayat transaksi berhasil diambil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TransactionHistoryDataDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ==================== 5. INSIGHT & FINANCIAL RECAP ====================
+  /api/v1/insights/highlight:
+    get:
+      tags: [Insight & Financial Recap]
+      summary: Highlight insight keuangan aktif
+      responses:
+        '200':
+          description: Highlight aktif berhasil diambil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InsightHighlightDataDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/insights/highlight/{id}/feedback:
+    post:
+      tags: [Insight & Financial Recap]
+      summary: Kirim feedback LIKE atau DISLIKE pada highlight
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InsightFeedbackRequest'
+      responses:
+        '200':
+          description: Feedback tersimpan
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/InsightFeedbackDataDto'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/insights/recap:
+    get:
+      tags: [Insight & Financial Recap]
+      summary: Rekap keuangan deterministik per periode dan jenis (EXPENSE/INCOME)
+      parameters:
+        - name: period
+          in: query
+          schema:
+            type: string
+            example: "2026-11"
+        - name: accountIds
+          in: query
+          schema:
+            type: string
+            default: ALL
+        - name: type
+          in: query
+          schema:
+            type: string
+            default: EXPENSE
+            enum: [EXPENSE, INCOME]
+      responses:
+        '200':
+          description: Rekap keuangan berhasil dihitung
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/FinancialRecapDataDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/insights/recap/categories/{categoryCode}:
+    get:
+      tags: [Insight & Financial Recap]
+      summary: Drill-down transaksi per kategori pengeluaran/pemasukan
+      parameters:
+        - name: categoryCode
+          in: path
+          required: true
+          schema:
+            type: string
+            example: FOOD_BEV
+        - name: period
+          in: query
+          schema:
+            type: string
+        - name: accountIds
+          in: query
+          schema:
+            type: string
+            default: ALL
+        - name: type
+          in: query
+          schema:
+            type: string
+            default: EXPENSE
+            enum: [EXPENSE, INCOME]
+      responses:
+        '200':
+          description: Transaksi kategori berhasil diambil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CategoryTransactionsDataDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/insights/recap/settings:
+    get:
+      tags: [Insight & Financial Recap]
+      summary: Ambil pengaturan siklus Rekap Keuanganmu
+      responses:
+        '200':
+          description: Pengaturan siklus diambil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/RecapSettingsDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    put:
+      tags: [Insight & Financial Recap]
+      summary: Simpan pengaturan siklus Rekap Keuanganmu
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecapSettingsDto'
+      responses:
+        '200':
+          description: Pengaturan siklus disimpan
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/RecapSettingsDto'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ==================== 6. SAHABAT WONDR ASSISTANT ====================
+  /api/v1/assistant/chat:
+    post:
+      tags: [Sahabat Wondr Assistant (MVP-01..04)]
+      summary: Proses perintah bahasa alami (Tier-0 Fast Router + Pluggable LLM Read-Only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssistantChatRequest'
+      responses:
+        '200':
+          description: Intent diproses dengan atau tanpa payload HITL
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AssistantChatResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/assistant/voice/transcribe:
+    post:
+      tags: [Sahabat Wondr Assistant (MVP-01..04)]
+      summary: Transkripsi audio suara stateless di RAM (0 BLOB)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [audio, sessionId]
+              properties:
+                audio:
+                  type: string
+                  format: binary
+                  description: File audio maksimal 5 MB
+                sessionId:
+                  type: string
+                durationSec:
+                  type: string
+      responses:
+        '200':
+          description: Audio berhasil ditranskripsi
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AssistantVoiceTranscribeResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/assistant/voice:
+    post:
+      tags: [Sahabat Wondr Assistant (MVP-01..04)]
+      summary: Endpoint gabungan STT + NLU (Fallback One-Step Voice)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [audio, sessionId]
+              properties:
+                audio:
+                  type: string
+                  format: binary
+                  description: File audio maksimal 5 MB
+                sessionId:
+                  type: string
+                durationSec:
+                  type: string
+                preferredSourceAccountId:
+                  type: string
+      responses:
+        '200':
+          description: Transkripsi + respons asisten berhasil dibuat
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AssistantVoiceResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/assistant/topup-bill/execute:
+    post:
+      tags: [Sahabat Wondr Assistant (MVP-01..04)]
+      summary: Eksekusi top-up e-wallet atomik dengan Idempotency-Key & PIN HITL
+      description: Rate limit 15 req/menit per user. Memerlukan header `Idempotency-Key`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssistantTopupBillExecuteRequest'
+      responses:
+        '200':
+          description: Top-up e-wallet berhasil dieksekusi
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TransferReceiptDataDto'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  # ==================== 7. WONDR WRAPPED ====================
+  /api/v1/assistant/wrapped:
+    get:
+      tags: [wondr Wrapped (MVP-05)]
+      summary: Ambil ringkasan 6-slide wondr Wrapped deterministik untuk suatu periode
+      parameters:
+        - name: period
+          in: query
+          required: false
+          schema:
+            type: string
+            example: "2026-11"
+      responses:
+        '200':
+          description: Ringkasan wondr Wrapped berhasil diambil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/WondrWrappedDataDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ==================== 8. GAMIFICATION & REWARDS ====================
+  /api/v1/assistant/rewards:
+    get:
+      tags: [Gamification & Rewards (MVP-06)]
+      summary: Ambil RPG profile, daftar quest, badges, dan vouchers milik nasabah
+      responses:
+        '200':
+          description: Rewards wallet berhasil diambil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/RewardsWalletDataDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/assistant/quests/{questId}/accept:
+    post:
+      tags: [Gamification & Rewards (MVP-06)]
+      summary: Aktifkan quest dari OFFERED menjadi ACTIVE
+      parameters:
+        - name: questId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Quest berhasil diaktifkan
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/QuestItemDto'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/assistant/quests/{questId}/claim:
+    post:
+      tags: [Gamification & Rewards (MVP-06)]
+      summary: Klaim hadiah quest yang memenuhi target (anti double-claim)
+      parameters:
+        - name: questId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Hadiah quest berhasil diklaim
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/RewardsWalletDataDto'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/assistant/vouchers/{voucherId}/redeem:
+    post:
+      tags: [Gamification & Rewards (MVP-06)]
+      summary: Tandai voucher sebagai USED
+      parameters:
+        - name: voucherId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Voucher berhasil ditandai USED
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/VoucherItemDto'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/assistant/profile/badges:
+    put:
+      tags: [Gamification & Rewards (MVP-06)]
+      summary: Perbarui maksimal 3 badge favorit yang dipajang di Beranda
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePinnedBadgesRequest'
+      responses:
+        '200':
+          description: Pinned badges berhasil diperbarui
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/RewardsWalletDataDto'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ==================== 9. AI PRIVACY VAULT ====================
+  /api/v1/assistant/privacy:
+    get:
+      tags: [AI Privacy Vault (UU PDP)]
+      summary: Ambil status persetujuan privasi AI dan riwayat audit
+      responses:
+        '200':
+          description: Status privasi AI diambil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AssistantPrivacySettingsDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    put:
+      tags: [AI Privacy Vault (UU PDP)]
+      summary: Perbarui preferensi persetujuan privasi AI
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssistantPrivacyUpdateRequest'
+      responses:
+        '200':
+          description: Preferensi privasi AI diperbarui
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AssistantPrivacySettingsDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/assistant/privacy/clear-memory:
+    post:
+      tags: [AI Privacy Vault (UU PDP)]
+      summary: Hapus memori percakapan asisten dan catat audit
+      responses:
+        '200':
+          description: Memori percakapan asisten dihapus
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AssistantPrivacySettingsDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ==================== 10. ADMIN ANALYTICS & RBAC ====================
+  /api/v1/admin/analytics/overview:
+    get:
+      tags: [Admin Analytics & RBAC]
+      summary: Ringkasan analitik sistem untuk Dashboard Admin (Khusus ROLE_ADMIN)
+      responses:
+        '200':
+          description: Ringkasan analitik sistem berhasil diambil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AdminOverviewDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/admin/ai/routing-metrics:
+    get:
+      tags: [Admin Analytics & RBAC]
+      summary: Metrik distribusi Tier-0 vs Tier-1/2 AI dan rata-rata latensi (Khusus ROLE_ADMIN)
+      responses:
+        '200':
+          description: Metrik routing AI berhasil diambil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AiRoutingMetricsDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/admin/audit/security-events:
+    get:
+      tags: [Admin Analytics & RBAC]
+      summary: Daftar jejak audit keamanan append-only (Khusus ROLE_ADMIN)
+      parameters:
+        - name: eventType
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: userId
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+            minimum: 1
+            maximum: 200
+      responses:
+        '200':
+          description: Jejak audit keamanan berhasil diambil
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/SecurityEventItemDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/admin/users/{userId}/status:
+    patch:
+      tags: [Admin Analytics & RBAC]
+      summary: Ubah status pengguna atau buka blokir PIN (Khusus ROLE_ADMIN)
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateUserStatusRequest'
+      responses:
+        '200':
+          description: Status user berhasil diperbarui
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/UserStatusUpdateResultDto'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ==================== 11. PROTOTYPE COMPATIBILITY ====================
+  /api/v1/assistant/recurring:
+    get:
+      tags: [Prototype Compatibility]
+      summary: Daftar jadwal transaksi rutin (prototype stub)
+      responses:
+        '200':
+          description: Daftar kosong prototype
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          type: object
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Prototype Compatibility]
+      summary: Buat jadwal transaksi rutin (prototype stub - 503 FEATURE_MAINTENANCE)
+      deprecated: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/assistant/split-bill:
+    post:
+      tags: [Prototype Compatibility]
+      summary: Buat split bill (prototype stub - 503 FEATURE_MAINTENANCE)
+      deprecated: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/assistant/split-bill/scan-receipt:
+    post:
+      tags: [Prototype Compatibility]
+      summary: OCR struk split bill (prototype stub - 503 FEATURE_MAINTENANCE)
+      deprecated: true
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/qris/pay:
+    post:
+      tags: [Prototype Compatibility]
+      summary: Pembayaran kasir QRIS (prototype stub - 503 FEATURE_MAINTENANCE)
+      deprecated: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Kunci idempotensi unik per transaksi untuk mencegah debit ganda saat retry jaringan.
+      schema:
+        type: string
+        example: idem-20261204-0001
+
+  responses:
+    SuccessVoid:
+      description: Operasi berhasil tanpa payload data
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiResponseEnvelope'
+    BadRequest:
+      description: Validasi input atau format payload gagal (NARA-4000)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiErrorEnvelope'
+          example:
+            success: false
+            error:
+              errorCode: NARA-4000
+              message: Invalid request data.
+              path: /api/v1/auth/login
+              timestamp: "2026-12-04T09:00:00Z"
+              traceId: trc_abc123
+              validationErrors:
+                - field: pin
+                  message: PIN must be 6 digits.
+                  rejectedValue: null
+            timestamp: "2026-12-04T09:00:00Z"
+    Unauthorized:
+      description: Kredensial tidak valid, token kedaluwarsa, atau sesi telah dicabut (NARA-4001/4002/4003/4010/4012/4013/4014/4015/4016/4017/4018)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiErrorEnvelope'
+    Forbidden:
+      description: Akses RBAC ditolak atau akun terkunci/ditutup (NARA-4004 / NARA-4011)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiErrorEnvelope'
+    NotFound:
+      description: Data atau target tidak ditemukan (NARA-4005)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiErrorEnvelope'
+    Conflict:
+      description: Transaksi atau klaim duplikat (NARA-4006)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiErrorEnvelope'
+    UnprocessableEntity:
+      description: Saldo rekening tidak mencukupi (NARA-4007)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiErrorEnvelope'
+    Locked:
+      description: PIN diblokir sementara 15 menit akibat 3× salah input (NARA-4008)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiErrorEnvelope'
+    TooManyRequests:
+      description: Melebihi batas rate limit endpoint (NARA-4009)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiErrorEnvelope'
+    ServiceUnavailable:
+      description: Fitur berada di luar lingkup MVP produksi (NARA-5001)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiErrorEnvelope'
+
+  schemas:
+    ApiResponseEnvelope:
+      type: object
+      required: [success, timestamp]
+      properties:
+        success:
+          type: boolean
+          example: true
+        data:
+          nullable: true
+        error:
+          $ref: '#/components/schemas/ErrorResponse'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+        timestamp:
+          type: string
+          format: date-time
+        traceId:
+          type: string
+          nullable: true
+
+    ApiErrorEnvelope:
+      type: object
+      required: [success, error, timestamp]
+      properties:
+        success:
+          type: boolean
+          example: false
+        error:
+          $ref: '#/components/schemas/ErrorResponse'
+        timestamp:
+          type: string
+          format: date-time
+
+    ErrorResponse:
+      type: object
+      required: [errorCode, message, path, timestamp, traceId]
+      properties:
+        errorCode:
+          type: string
+          example: NARA-4010
+        message:
+          type: string
+          example: Invalid email or PIN.
+        path:
+          type: string
+          example: /api/v1/auth/login
+        timestamp:
+          type: string
+          format: date-time
+        traceId:
+          type: string
+        validationErrors:
+          type: array
+          items:
+            $ref: '#/components/schemas/ValidationError'
+        details:
+          type: object
+          additionalProperties: true
+
+    ValidationError:
+      type: object
+      properties:
+        field:
+          type: string
+        message:
+          type: string
+        rejectedValue:
+          nullable: true
+
+    Pagination:
+      type: object
+      properties:
+        page:
+          type: integer
+        size:
+          type: integer
+        totalElements:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+        hasNext:
+          type: boolean
+        hasPrevious:
+          type: boolean
+
+    # ---- Auth ----
+    LoginRequest:
+      type: object
+      required: [email, pin, deviceId]
+      properties:
+        email:
+          type: string
+          format: email
+          example: nara.demo@example.com
+        pin:
+          type: string
+          pattern: '^\d{6}$'
+          example: "123456"
+        deviceId:
+          type: string
+          example: wondr-rn-device-001
+
+    BiometricLoginRequest:
+      type: object
+      required: [deviceId, biometricToken]
+      properties:
+        deviceId:
+          type: string
+          example: wondr-rn-device-001
+        biometricToken:
+          type: string
+          minLength: 12
+          example: signed-secure-bio-token-001
+
+    BiometricEnrollRequest:
+      type: object
+      required: [deviceId, biometricToken]
+      properties:
+        deviceId:
+          type: string
+          example: wondr-rn-device-001
+        biometricToken:
+          type: string
+          minLength: 12
+          example: signed-secure-bio-token-001
+
+    RefreshTokenRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+
+    AuthSessionData:
+      type: object
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+        expiresIn:
+          type: integer
+          format: int64
+          example: 900
+        user:
+          $ref: '#/components/schemas/UserProfileDto'
+
+    RefreshTokenData:
+      type: object
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+
+    UserProfileDto:
+      type: object
+      properties:
+        id:
+          type: string
+        fullName:
+          type: string
+        displayName:
+          type: string
+        initials:
+          type: string
+        poin:
+          type: integer
+        role:
+          type: string
+          enum: [CUSTOMER, ADMIN]
+
+    # ---- Accounts & Growth ----
+    AccountItemDto:
+      type: object
+      properties:
+        id:
+          type: string
+        productName:
+          type: string
+        accountNumber:
+          type: string
+        maskedAccountNumber:
+          type: string
+        isPrimary:
+          type: boolean
+        currency:
+          type: string
+          example: IDR
+        effectiveBalance:
+          type: integer
+          format: int64
+        cardTheme:
+          type: string
+          enum: [orange, teal, dark]
+
+    EwalletSummaryItemDto:
+      type: object
+      properties:
+        providerCode:
+          type: string
+        providerName:
+          type: string
+        isLinked:
+          type: boolean
+        balance:
+          type: integer
+          format: int64
+          nullable: true
+
+    PromoItemDto:
+      type: object
+      properties:
+        id:
+          type: string
+        periodLabel:
+          type: string
+        title:
+          type: string
+        subtitle:
+          type: string
+        tag:
+          type: string
+        imageUrl:
+          type: string
+        bgColor:
+          type: string
+
+    GrowthPortfolioDto:
+      type: object
+      properties:
+        categoryName:
+          type: string
+        totalValue:
+          type: integer
+          format: int64
+        growthAmount:
+          type: integer
+          format: int64
+        growthPercentage:
+          type: number
+          format: double
+
+    GrowthProductItemDto:
+      type: object
+      properties:
+        code:
+          type: string
+        eyebrow:
+          type: string
+        name:
+          type: string
+        partnerName:
+          type: string
+        badge:
+          type: string
+        description:
+          type: string
+        isAvailable:
+          type: boolean
+        unavailableTitle:
+          type: string
+          nullable: true
+        unavailableMessage:
+          type: string
+          nullable: true
+
+    GrowthOverviewDataDto:
+      type: object
+      properties:
+        portfolio:
+          $ref: '#/components/schemas/GrowthPortfolioDto'
+        products:
+          type: array
+          items:
+            $ref: '#/components/schemas/GrowthProductItemDto'
+
+    # ---- Transfers ----
+    BankItemDto:
+      type: object
+      properties:
+        bankCode:
+          type: string
+        bankName:
+          type: string
+        shortName:
+          type: string
+        supportsBiFast:
+          type: boolean
+
+    RecipientItemDto:
+      type: object
+      properties:
+        id:
+          type: string
+        aliasName:
+          type: string
+        accountHolderName:
+          type: string
+        initials:
+          type: string
+        bankCode:
+          type: string
+        bankName:
+          type: string
+        accountNumber:
+          type: string
+        isSaved:
+          type: boolean
+        isFavorite:
+          type: boolean
+        lastTransferredAt:
+          type: string
+          nullable: true
+
+    RecipientsListDataDto:
+      type: object
+      properties:
+        savedLimit:
+          type: integer
+        savedCount:
+          type: integer
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecipientItemDto'
+
+    SaveRecipientRequest:
+      type: object
+      required: [aliasName, bankCode, accountNumber]
+      properties:
+        aliasName:
+          type: string
+          maxLength: 25
+        bankCode:
+          type: string
+        accountNumber:
+          type: string
+          minLength: 6
+          maxLength: 32
+
+    SaveRecipientDataDto:
+      type: object
+      properties:
+        id:
+          type: string
+        aliasName:
+          type: string
+        bankCode:
+          type: string
+        bankName:
+          type: string
+        accountNumber:
+          type: string
+        isSaved:
+          type: boolean
+
+    TransferInquiryRequest:
+      type: object
+      required: [type, transferMethod]
+      properties:
+        type:
+          type: string
+          enum: [ACCOUNT, PROXY]
+        bankCode:
+          type: string
+          nullable: true
+        accountNumber:
+          type: string
+          nullable: true
+        proxyValue:
+          type: string
+          nullable: true
+        transferMethod:
+          type: string
+          enum: [INTERNAL, BI_FAST, REALTIME_ONLINE]
+
+    InquiryRecipientDto:
+      type: object
+      properties:
+        accountHolderName:
+          type: string
+        bankCode:
+          type: string
+        bankName:
+          type: string
+        accountNumber:
+          type: string
+        initials:
+          type: string
+
+    TransferMethodOptionDto:
+      type: object
+      properties:
+        code:
+          type: string
+        label:
+          type: string
+        adminFee:
+          type: integer
+          format: int64
+
+    TransferPurposeOptionDto:
+      type: object
+      properties:
+        code:
+          type: string
+        label:
+          type: string
+
+    TransferInquiryDataDto:
+      type: object
+      properties:
+        inquiryToken:
+          type: string
+        expiresAt:
+          type: string
+        recipient:
+          $ref: '#/components/schemas/InquiryRecipientDto'
+        availableMethods:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransferMethodOptionDto'
+        purposes:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransferPurposeOptionDto'
+
+    TransferExecuteRequest:
+      type: object
+      required: [inquiryToken, sourceAccountId, amount, transferMethod, pin]
+      properties:
+        inquiryToken:
+          type: string
+        sourceAccountId:
+          type: string
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+        transferMethod:
+          type: string
+          enum: [INTERNAL, BI_FAST, REALTIME_ONLINE]
+        purposeCode:
+          type: string
+          nullable: true
+        note:
+          type: string
+          maxLength: 50
+          nullable: true
+        pin:
+          type: string
+
+    ReceiptRecipientDto:
+      type: object
+      properties:
+        accountHolderName:
+          type: string
+        bankName:
+          type: string
+        accountNumber:
+          type: string
+        isSaved:
+          type: boolean
+
+    ReceiptSourceAccountDto:
+      type: object
+      properties:
+        productName:
+          type: string
+        maskedAccountNumber:
+          type: string
+        remainingBalance:
+          type: integer
+          format: int64
+
+    TransferReceiptDataDto:
+      type: object
+      properties:
+        refId:
+          type: string
+        status:
+          type: string
+        timestamp:
+          type: string
+        formattedTimestamp:
+          type: string
+        amount:
+          type: integer
+          format: int64
+        adminFee:
+          type: integer
+          format: int64
+        totalAmount:
+          type: integer
+          format: int64
+        recipient:
+          $ref: '#/components/schemas/ReceiptRecipientDto'
+        sourceAccount:
+          $ref: '#/components/schemas/ReceiptSourceAccountDto'
+
+    # ---- Transactions ----
+    TransactionHistoryItemDto:
+      type: object
+      properties:
+        id:
+          type: string
+        accountId:
+          type: string
+        date:
+          type: string
+        dateGroupLabel:
+          type: string
+        title:
+          type: string
+        subtitle:
+          type: string
+        methodLabel:
+          type: string
+        status:
+          type: string
+        statusLabel:
+          type: string
+        type:
+          type: string
+        amount:
+          type: integer
+          format: int64
+
+    FundingSourceItemDto:
+      type: object
+      properties:
+        id:
+          type: string
+        group:
+          type: string
+        productName:
+          type: string
+        displayNumber:
+          type: string
+
+    TransactionHistoryDataDto:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransactionHistoryItemDto'
+        availableSources:
+          type: array
+          items:
+            $ref: '#/components/schemas/FundingSourceItemDto'
+
+    # ---- Insights ----
+    InsightHighlightDataDto:
+      type: object
+      properties:
+        id:
+          type: string
+        publishedDate:
+          type: string
+        title:
+          type: string
+        shortDescription:
+          type: string
+        fullContent:
+          type: string
+        imageUrl:
+          type: string
+        ctaLabel:
+          type: string
+        ctaTarget:
+          type: string
+        userFeedback:
+          type: string
+          nullable: true
+
+    InsightFeedbackRequest:
+      type: object
+      required: [feedback]
+      properties:
+        feedback:
+          type: string
+          enum: [LIKE, DISLIKE]
+
+    InsightFeedbackDataDto:
+      type: object
+      properties:
+        id:
+          type: string
+        userFeedback:
+          type: string
+
+    FinancialRecapCategoryDto:
+      type: object
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+        amount:
+          type: integer
+          format: int64
+        percentage:
+          type: number
+          format: double
+        transactionCount:
+          type: integer
+        color:
+          type: string
+        iconKey:
+          type: string
+
+    FinancialRecapDataDto:
+      type: object
+      properties:
+        period:
+          type: string
+        periodLabel:
+          type: string
+        accountFilterLabel:
+          type: string
+        totalIncome:
+          type: integer
+          format: int64
+        totalExpense:
+          type: integer
+          format: int64
+        netDifference:
+          type: integer
+          format: int64
+        activeType:
+          type: string
+        categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/FinancialRecapCategoryDto'
+
+    CategoryTransactionItemDto:
+      type: object
+      properties:
+        id:
+          type: string
+        accountId:
+          type: string
+        period:
+          type: string
+        date:
+          type: string
+        dateLabel:
+          type: string
+        type:
+          type: string
+        categoryCode:
+          type: string
+        categoryName:
+          type: string
+        title:
+          type: string
+        subtitle:
+          type: string
+        methodLabel:
+          type: string
+        status:
+          type: string
+        amount:
+          type: integer
+          format: int64
+
+    CategoryTransactionsDataDto:
+      type: object
+      properties:
+        categoryCode:
+          type: string
+        categoryName:
+          type: string
+        iconKey:
+          type: string
+        color:
+          type: string
+        periodLabel:
+          type: string
+        totalAmount:
+          type: integer
+          format: int64
+        transactionCount:
+          type: integer
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CategoryTransactionItemDto'
+
+    RecapSettingsDto:
+      type: object
+      required: [startDayOfMonth, weeklyHighlightEnabled, monthlyHighlightEnabled]
+      properties:
+        startDayOfMonth:
+          type: integer
+          minimum: 1
+          maximum: 28
+        weeklyHighlightEnabled:
+          type: boolean
+        monthlyHighlightEnabled:
+          type: boolean
+
+    # ---- Assistant ----
+    AssistantClientIntentHintDto:
+      type: object
+      properties:
+        tier0Action:
+          type: string
+        extractedAmount:
+          type: integer
+          format: int64
+        recipientHint:
+          type: string
+        confidence:
+          type: string
+        source:
+          type: string
+
+    AssistantChatRequest:
+      type: object
+      required: [sessionId, message]
+      properties:
+        sessionId:
+          type: string
+        message:
+          type: string
+        preferredSourceAccountId:
+          type: string
+          nullable: true
+        selectedOptionId:
+          type: string
+          nullable: true
+        intentHint:
+          $ref: '#/components/schemas/AssistantClientIntentHintDto'
+
+    AssistantChatResponse:
+      type: object
+      properties:
+        intentId:
+          type: string
+        intentType:
+          type: string
+        replyText:
+          type: string
+        payload:
+          type: object
+          nullable: true
+          description: Polymorphic AssistantPayload (transfer, disambiguation, not_found, insufficient_balance, topup_bill, topup_bill_multi, mutation_query, spending_anomaly, quest_progress)
+          additionalProperties: true
+
+    AssistantVoiceTranscribeResponse:
+      type: object
+      properties:
+        transcript:
+          type: string
+        durationSec:
+          type: integer
+          nullable: true
+
+    AssistantVoiceResponse:
+      type: object
+      properties:
+        transcript:
+          type: string
+        assistant:
+          $ref: '#/components/schemas/AssistantChatResponse'
+
+    AssistantTopupBillExecuteRequest:
+      type: object
+      required: [intentId, inquiryToken, optionId, sourceAccountId, amount, pin]
+      properties:
+        intentId:
+          type: string
+        inquiryToken:
+          type: string
+        optionId:
+          type: string
+        sourceAccountId:
+          type: string
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+        pin:
+          type: string
+
+    # ---- Wrapped ----
+    TopCategoryDto:
+      type: object
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+        sharePct:
+          type: number
+          format: double
+        totalAmount:
+          type: integer
+          format: int64
+        transactionCount:
+          type: integer
+
+    TopMerchantDto:
+      type: object
+      properties:
+        name:
+          type: string
+        visitCount:
+          type: integer
+        totalAmount:
+          type: integer
+          format: int64
+        favoriteCategory:
+          type: string
+
+    PeakHourPatternDto:
+      type: object
+      properties:
+        windowLabel:
+          type: string
+        sharePct:
+          type: integer
+        headline:
+          type: string
+        insightCopy:
+          type: string
+
+    TopPartnerDto:
+      type: object
+      properties:
+        name:
+          type: string
+        bankName:
+          type: string
+        interactionCount:
+          type: integer
+        totalAmount:
+          type: integer
+          format: int64
+
+    RpgSummaryDto:
+      type: object
+      properties:
+        level:
+          type: integer
+        xp:
+          type: integer
+        financialClassTitle:
+          type: string
+        financialClassDescription:
+          type: string
+        unlockedBadgesCount:
+          type: integer
+        totalBadgesCount:
+          type: integer
+        pinnedBadgesCount:
+          type: integer
+        totalVoucherSaved:
+          type: integer
+          format: int64
+
+    WondrWrappedDataDto:
+      type: object
+      properties:
+        period:
+          type: string
+        periodLabel:
+          type: string
+        activeDaysCount:
+          type: integer
+        totalTransactionsCount:
+          type: integer
+        topCategory:
+          $ref: '#/components/schemas/TopCategoryDto'
+        topMerchant:
+          $ref: '#/components/schemas/TopMerchantDto'
+        peakHourPattern:
+          $ref: '#/components/schemas/PeakHourPatternDto'
+        topPartner:
+          $ref: '#/components/schemas/TopPartnerDto'
+        rpgSummary:
+          $ref: '#/components/schemas/RpgSummaryDto'
+        personalityTagline:
+          type: string
+
+    # ---- Gamification ----
+    FinancialClassDto:
+      type: object
+      properties:
+        code:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+
+    AssistantRpgProfileDto:
+      type: object
+      properties:
+        level:
+          type: integer
+        xp:
+          type: integer
+        nextLevelXp:
+          type: integer
+        streakDays:
+          type: integer
+        pinnedBadgeIds:
+          type: array
+          items:
+            type: string
+        financialClass:
+          $ref: '#/components/schemas/FinancialClassDto'
+
+    QuestItemDto:
+      type: object
+      properties:
+        id:
+          type: string
+        categoryCode:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        targetLimit:
+          type: integer
+          format: int64
+        currentSpend:
+          type: integer
+          format: int64
+        remainingDays:
+          type: integer
+        rewardBadgeTitle:
+          type: string
+        rewardVoucherTitle:
+          type: string
+        rewardDiscountAmount:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum: [OFFERED, ACTIVE, COMPLETED, CLAIMED]
+        questType:
+          type: string
+          enum: [SPEND_CAP, ACTION_COUNT]
+        targetCount:
+          type: integer
+          nullable: true
+        currentCount:
+          type: integer
+          nullable: true
+
+    BadgeItemDto:
+      type: object
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        iconKey:
+          type: string
+        tier:
+          type: string
+          enum: [BRONZE, SILVER, GOLD]
+        category:
+          type: string
+        progressCurrent:
+          type: integer
+        progressTarget:
+          type: integer
+        unlocked:
+          type: boolean
+        unlockedAtLabel:
+          type: string
+          nullable: true
+
+    VoucherItemDto:
+      type: object
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        merchantScope:
+          type: string
+        discountAmount:
+          type: integer
+          format: int64
+        expiryLabel:
+          type: string
+        status:
+          type: string
+          enum: [AVAILABLE, USED]
+
+    RewardsWalletDataDto:
+      type: object
+      properties:
+        profile:
+          $ref: '#/components/schemas/AssistantRpgProfileDto'
+        quests:
+          type: array
+          items:
+            $ref: '#/components/schemas/QuestItemDto'
+        badges:
+          type: array
+          items:
+            $ref: '#/components/schemas/BadgeItemDto'
+        vouchers:
+          type: array
+          items:
+            $ref: '#/components/schemas/VoucherItemDto'
+
+    UpdatePinnedBadgesRequest:
+      type: object
+      properties:
+        pinnedBadgeIds:
+          type: array
+          maxItems: 3
+          items:
+            type: string
+
+    # ---- Privacy ----
+    PrivacyAuditEntryDto:
+      type: object
+      properties:
+        id:
+          type: string
+        timestampLabel:
+          type: string
+        actionLabel:
+          type: string
+
+    AssistantPrivacySettingsDto:
+      type: object
+      properties:
+        allowAnomalyAnalysis:
+          type: boolean
+        allowWrappedAnalytics:
+          type: boolean
+        allowQuestPersonalization:
+          type: boolean
+        lastConsentUpdatedAt:
+          type: string
+        consentVersion:
+          type: string
+        auditTrail:
+          type: array
+          items:
+            $ref: '#/components/schemas/PrivacyAuditEntryDto'
+
+    AssistantPrivacyUpdateRequest:
+      type: object
+      properties:
+        allowAnomalyAnalysis:
+          type: boolean
+        allowWrappedAnalytics:
+          type: boolean
+        allowQuestPersonalization:
+          type: boolean
+
+    # ---- Admin ----
+    CategoryVolumeDto:
+      type: object
+      properties:
+        categoryCode:
+          type: string
+        categoryName:
+          type: string
+        totalAmount:
+          type: integer
+          format: int64
+        txCount:
+          type: integer
+
+    AdminOverviewDto:
+      type: object
+      properties:
+        totalUsers:
+          type: integer
+        activeUsers:
+          type: integer
+        lockedUsers:
+          type: integer
+        totalSuccessTransactions:
+          type: integer
+        totalTransactionVolume:
+          type: integer
+          format: int64
+        totalQuests:
+          type: integer
+        claimedQuests:
+          type: integer
+        topCategories:
+          type: array
+          items:
+            $ref: '#/components/schemas/CategoryVolumeDto'
+
+    TierBreakdownDto:
+      type: object
+      properties:
+        routingTier:
+          type: string
+        requestCount:
+          type: integer
+        avgLatencyMs:
+          type: number
+          format: double
+        sharePct:
+          type: number
+          format: double
+
+    AiRoutingMetricsDto:
+      type: object
+      properties:
+        totalAiRequests:
+          type: integer
+        tier0SavingsPct:
+          type: number
+          format: double
+        tiers:
+          type: array
+          items:
+            $ref: '#/components/schemas/TierBreakdownDto'
+
+    SecurityEventItemDto:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        userId:
+          type: string
+        eventType:
+          type: string
+        ipAddress:
+          type: string
+          nullable: true
+        detailJson:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+
+    UpdateUserStatusRequest:
+      type: object
+      required: [status, unlockPin]
+      properties:
+        status:
+          type: string
+          enum: [ACTIVE, LOCKED, CLOSED]
+        unlockPin:
+          type: boolean
+
+    UserStatusUpdateResultDto:
+      type: object
+      properties:
+        userId:
+          type: string
+        status:
+          type: string
+        pinUnlocked:
+          type: boolean

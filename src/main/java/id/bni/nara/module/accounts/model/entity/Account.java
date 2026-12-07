@@ -1,52 +1,70 @@
 package id.bni.nara.module.accounts.model.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
-import jakarta.persistence.Version;
+import id.bni.nara.common.constants.CurrencyCodeEnum;
+import id.bni.nara.module.accounts.model.constants.AccountStatusEnum;
+import id.bni.nara.module.accounts.model.constants.CardThemeEnum;
+import jakarta.persistence.*;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 
 @Entity
 @Table(name = "ACCOUNTS")
+@Getter
+@Setter
+@EqualsAndHashCode(onlyExplicitlyIncluded = true)
+@NoArgsConstructor
 public class Account {
 
+    @EqualsAndHashCode.Include
     @Id
-    @Column(name = "id", length = 36, nullable = false)
+    @Column(name = "id", nullable = false, length = 36)
     private String id;
 
-    @Column(name = "user_id", length = 36, nullable = false)
+    @Column(name = "user_id", nullable = false, length = 36)
+    @NotBlank(message = "User ID cannot be blank")
     private String userId;
 
-    @Column(name = "account_number", length = 32, nullable = false)
+    @Column(name = "account_number", nullable = false, unique = true, length = 32)
+    @NotBlank(message = "Account number cannot be blank")
     private String accountNumber;
 
-    @Column(name = "product_name", length = 80, nullable = false)
+    @Column(name = "product_name", nullable = false, length = 80)
+    @NotBlank(message = "Product name cannot be blank")
     private String productName;
 
-    @Column(name = "currency", columnDefinition = "CHAR(3)", length = 3, nullable = false)
-    private String currency;
+    @Column(name = "currency", nullable = false, length = 3, columnDefinition = "CHAR(3)")
+    @NotBlank(message = "Currency cannot be blank")
+    private String currency = CurrencyCodeEnum.IDR.name();
 
-    @Column(name = "status", length = 16, nullable = false)
-    private String status;
+    @Column(name = "status", nullable = false, length = 16)
+    @NotBlank(message = "Status cannot be blank")
+    private String status = AccountStatusEnum.ACTIVE.name();
 
     @Column(name = "is_primary", nullable = false)
-    private Integer isPrimary;
+    private Integer isPrimary = 0;
 
-    @Column(name = "card_theme", length = 16, nullable = false)
-    private String cardTheme;
+    @Column(name = "card_theme", nullable = false, length = 16)
+    @NotBlank(message = "Card theme cannot be blank")
+    private String cardTheme = CardThemeEnum.ORANGE.getTheme();
 
-    @Column(name = "effective_balance", precision = 18, scale = 2, nullable = false)
-    private BigDecimal effectiveBalance;
+    @Column(name = "effective_balance", nullable = false, precision = 18, scale = 2)
+    @NotNull(message = "Effective balance cannot be null")
+    private BigDecimal effectiveBalance = BigDecimal.ZERO;
 
-    @Column(name = "daily_transfer_limit", precision = 18, scale = 2, nullable = false)
-    private BigDecimal dailyTransferLimit;
+    @Column(name = "daily_transfer_limit", nullable = false, precision = 18, scale = 2)
+    @NotNull(message = "Daily transfer limit cannot be null")
+    private BigDecimal dailyTransferLimit = BigDecimal.valueOf(100_000_000L);
 
     @Version
     @Column(name = "version", nullable = false)
-    private Long version;
+    private Long version = 0L;
 
     @Column(name = "created_at", nullable = false)
     private OffsetDateTime createdAt;
@@ -54,17 +72,7 @@ public class Account {
     @Column(name = "updated_at", nullable = false)
     private OffsetDateTime updatedAt;
 
-    public String getId() { return id; }
-    public String getUserId() { return userId; }
-    public String getAccountNumber() { return accountNumber; }
-    public String getProductName() { return productName; }
-    public String getCurrency() { return currency; }
-    public String getStatus() { return status; }
-    public boolean isPrimaryAccount() { return isPrimary != null && isPrimary == 1; }
-    public String getCardTheme() { return cardTheme; }
-    public BigDecimal getEffectiveBalance() { return effectiveBalance; }
-    public void setEffectiveBalance(BigDecimal effectiveBalance) { this.effectiveBalance = effectiveBalance; }
-    public BigDecimal getDailyTransferLimit() { return dailyTransferLimit; }
-    public OffsetDateTime getUpdatedAt() { return updatedAt; }
-    public void setUpdatedAt(OffsetDateTime updatedAt) { this.updatedAt = updatedAt; }
+    public boolean isPrimaryAccount() {
+        return isPrimary != null && isPrimary == 1;
+    }
 }

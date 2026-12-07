@@ -10,6 +10,8 @@ import id.bni.nara.module.auth.model.dto.response.AuthSessionData;
 import id.bni.nara.module.auth.model.dto.response.RefreshTokenData;
 import id.bni.nara.module.auth.service.AuthService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -31,7 +33,13 @@ public class AuthController {
     }
 
     @PostMapping("/login")
-    @Operation(summary = "Login dengan kredensial dan PIN 6-digit")
+    @SecurityRequirements
+    @Operation(summary = "Login dengan email dan PIN 6-digit")
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Login successful"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Invalid credentials or PIN (NARA-4010 / NARA-4003)"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "423", description = "PIN locked after 3 failed attempts (NARA-4008)")
+    })
     public ApiResponse<AuthSessionData> login(
             @Valid @RequestBody LoginRequest request,
             HttpServletRequest httpRequest
@@ -40,7 +48,13 @@ public class AuthController {
     }
 
     @PostMapping("/biometric")
+    @SecurityRequirements
     @Operation(summary = "Login biometrik dengan device-bound biometricToken")
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Biometric login successful"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Invalid or unenrolled biometric token (NARA-4012 / NARA-4013)"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "423", description = "PIN locked (NARA-4008)")
+    })
     public ApiResponse<AuthSessionData> biometricLogin(
             @Valid @RequestBody BiometricLoginRequest request,
             HttpServletRequest httpRequest
@@ -60,7 +74,13 @@ public class AuthController {
     }
 
     @PostMapping("/refresh")
+    @SecurityRequirements
     @Operation(summary = "Rotasi refresh token dan terbitkan access token baru")
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Token rotated successfully"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Invalid, expired, or replayed refresh token (NARA-4016 / NARA-4017 / NARA-4018)"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Account inactive or locked (NARA-4011)")
+    })
     public ApiResponse<RefreshTokenData> refresh(
             @Valid @RequestBody RefreshTokenRequest request,
             HttpServletRequest httpRequest

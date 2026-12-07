@@ -3,9 +3,9 @@
 Backend REST API resmi untuk ekosistem **NARA (*Sahabat Wondr*)** berbasis **Java 25 LTS**, **Spring Boot `4.2.0`**, **Maven Wrapper (`./mvnw`)**, dan **Oracle Database 23ai Free** (dikelola **Flyway**).
 
 > **Dokumen Referensi Terpusat:**
-> - Spesifikasi Teknis Backend (TSD): [../docs/06_BACKEND_TSD.md](../docs/06_BACKEND_TSD.md)
-> - Kontrak API Mobile/Web ↔ Backend: [../docs/03_API_CONTRACT.md](../docs/03_API_CONTRACT.md)
-> - Kamus Database (`24 Tabel · 43 FK`): [../docs/04_DATABASE_GUIDE.md](../docs/04_DATABASE_GUIDE.md)
+> - API Contract (Markdown): [./docs/API_CONTRACT.md](./docs/API_CONTRACT.md)
+> - Spesifikasi OpenAPI 3.0.3 (YAML): [./docs/openapi.yaml](./docs/openapi.yaml)
+> - Panduan Database Lokal (Docker): [./docs/DATABASE_DOCKER.md](./docs/DATABASE_DOCKER.md)
 > - Postman Collection: [./docs/NARA_ALP_Postman_Collection.json](./docs/NARA_ALP_Postman_Collection.json)
 
 ---

@@ -1,19 +1,28 @@
 package id.bni.nara.common.api;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
 @JsonInclude(JsonInclude.Include.NON_NULL)
+@Schema(description = "Standard error detail object returned inside ApiResponse.error")
 public record ErrorResponse(
+        @Schema(description = "Application error code (e.g. NARA-4000..NARA-5001)", example = "NARA-4000")
         String errorCode,
+        @Schema(description = "Human-readable error message", example = "Invalid request data.")
         String message,
+        @Schema(description = "Request URI path that caused the error", example = "/api/v1/auth/login")
         String path,
+        @Schema(description = "UTC timestamp when the error occurred")
         Instant timestamp,
+        @Schema(description = "Unique trace identifier for log correlation", example = "trc_9a8b7c6d5e4f")
         String traceId,
+        @Schema(description = "Field-level validation errors if applicable")
         List<ValidationError> validationErrors,
+        @Schema(description = "Additional structured error metadata (e.g. remainingAttempts, lockedUntil, retryAfterSeconds)")
         Map<String, Object> details
 ) {
 
@@ -21,9 +30,13 @@ public record ErrorResponse(
         return new Builder();
     }
 
+    @Schema(description = "Field validation error detail")
     public record ValidationError(
+            @Schema(description = "Invalid request field name", example = "pin")
             String field,
+            @Schema(description = "Validation failure reason", example = "PIN must be 6 digits.")
             String message,
+            @Schema(description = "Rejected value (always null for sensitive fields such as pin, password, tokens)")
             Object rejectedValue
     ) {
     }

@@ -1,41 +1,56 @@
 package id.bni.nara.module.accounts.model.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import jakarta.persistence.*;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 
 @Entity
-@Table(name = "EWALLET_ACCOUNTS")
+@Table(name = "EWALLET_ACCOUNTS", uniqueConstraints = {
+        @UniqueConstraint(columnNames = {"user_id", "provider_code", "phone_number"})
+})
+@Getter
+@Setter
+@EqualsAndHashCode(onlyExplicitlyIncluded = true)
+@NoArgsConstructor
 public class EwalletAccount {
 
+    @EqualsAndHashCode.Include
     @Id
-    @Column(name = "id", length = 36, nullable = false)
+    @Column(name = "id", nullable = false, length = 36)
     private String id;
 
-    @Column(name = "user_id", length = 36, nullable = false)
+    @Column(name = "user_id", nullable = false, length = 36)
+    @NotBlank(message = "User ID cannot be blank")
     private String userId;
 
-    @Column(name = "provider_code", length = 20, nullable = false)
+    @Column(name = "provider_code", nullable = false, length = 20)
+    @NotBlank(message = "Provider code cannot be blank")
     private String providerCode;
 
-    @Column(name = "provider_name", length = 40, nullable = false)
+    @Column(name = "provider_name", nullable = false, length = 40)
+    @NotBlank(message = "Provider name cannot be blank")
     private String providerName;
 
-    @Column(name = "phone_number", length = 20, nullable = false)
+    @Column(name = "phone_number", nullable = false, length = 20)
+    @NotBlank(message = "Phone number cannot be blank")
     private String phoneNumber;
 
     @Column(name = "label_hint", length = 40)
     private String labelHint;
 
     @Column(name = "is_linked", nullable = false)
-    private Integer isLinked;
+    private Integer isLinked = 1;
 
-    @Column(name = "cached_balance", precision = 18, scale = 2, nullable = false)
-    private BigDecimal cachedBalance;
+    @Column(name = "cached_balance", nullable = false, precision = 18, scale = 2)
+    @NotNull(message = "Cached balance cannot be null")
+    private BigDecimal cachedBalance = BigDecimal.ZERO;
 
     @Column(name = "last_topped_up_at")
     private OffsetDateTime lastToppedUpAt;
@@ -46,15 +61,7 @@ public class EwalletAccount {
     @Column(name = "updated_at", nullable = false)
     private OffsetDateTime updatedAt;
 
-    public String getId() { return id; }
-    public String getUserId() { return userId; }
-    public String getProviderCode() { return providerCode; }
-    public String getProviderName() { return providerName; }
-    public String getPhoneNumber() { return phoneNumber; }
-    public String getLabelHint() { return labelHint; }
-    public boolean isLinkedAccount() { return isLinked != null && isLinked == 1; }
-    public BigDecimal getCachedBalance() { return cachedBalance; }
-    public void setCachedBalance(BigDecimal cachedBalance) { this.cachedBalance = cachedBalance; }
-    public void setLastToppedUpAt(OffsetDateTime lastToppedUpAt) { this.lastToppedUpAt = lastToppedUpAt; }
-    public void setUpdatedAt(OffsetDateTime updatedAt) { this.updatedAt = updatedAt; }
+    public boolean isLinkedAccount() {
+        return isLinked != null && isLinked == 1;
+    }
 }
