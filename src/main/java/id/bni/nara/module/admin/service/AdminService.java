@@ -12,13 +12,16 @@ import id.bni.nara.module.admin.model.dto.response.SecurityEventItemDto;
 import id.bni.nara.module.admin.model.dto.response.TierBreakdownDto;
 import id.bni.nara.module.admin.model.dto.response.UserStatusUpdateResultDto;
 import id.bni.nara.module.auth.model.constants.UserStatusEnum;
+import id.bni.nara.module.auth.model.entity.AppUser;
+import id.bni.nara.module.auth.repository.AppUserRepository;
+import id.bni.nara.module.auth.repository.AuthSessionRepository;
+import id.bni.nara.module.auth.repository.UserCredentialRepository;
 import id.bni.nara.module.auth.service.SecurityEventService;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.sql.Timestamp;
 import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -29,17 +32,34 @@ public class AdminService {
 
     private final JdbcTemplate jdbcTemplate;
     private final SecurityEventService securityEventService;
+    private final AppUserRepository appUserRepository;
+    private final UserCredentialRepository userCredentialRepository;
+    private final AuthSessionRepository authSessionRepository;
 
-    public AdminService(JdbcTemplate jdbcTemplate, SecurityEventService securityEventService) {
+    public AdminService(
+            JdbcTemplate jdbcTemplate,
+            SecurityEventService securityEventService,
+            AppUserRepository appUserRepository,
+            UserCredentialRepository userCredentialRepository,
+            AuthSessionRepository authSessionRepository
+    ) {
         this.jdbcTemplate = jdbcTemplate;
         this.securityEventService = securityEventService;
+        this.appUserRepository = appUserRepository;
+        this.userCredentialRepository = userCredentialRepository;
+        this.authSessionRepository = authSessionRepository;
     }
 
     @Transactional(readOnly = true)
     public AdminOverviewDto getOverview() {
-        Integer totalUsers = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM USERS", Integer.class);
-        Integer activeUsers = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM USERS WHERE status = 'ACTIVE'", Integer.class);
-        Integer lockedUsers = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM USERS WHERE status = 'LOCKED'", Integer.class);
+        Map<String, Object> userStats = jdbcTemplate.queryForMap(
+                """
+                SELECT COUNT(*) AS total_cnt,
+                       COALESCE(SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END), 0) AS active_cnt,
+                       COALESCE(SUM(CASE WHEN status = 'LOCKED' THEN 1 ELSE 0 END), 0) AS locked_cnt
+                FROM USERS
+                """
+        );
 
         Map<String, Object> txStats = jdbcTemplate.queryForMap(
                 "SELECT COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS vol FROM v_all_transactions"
@@ -68,9 +88,9 @@ public class AdminService {
         );
 
         return new AdminOverviewDto(
-                totalUsers != null ? totalUsers : 0,
-                activeUsers != null ? activeUsers : 0,
-                lockedUsers != null ? lockedUsers : 0,
+                ((Number) userStats.get("TOTAL_CNT")).intValue(),
+                ((Number) userStats.get("ACTIVE_CNT")).intValue(),
+                ((Number) userStats.get("LOCKED_CNT")).intValue(),
                 ((Number) txStats.get("CNT")).intValue(),
                 ((Number) txStats.get("VOL")).longValue(),
                 totalQuests != null ? totalQuests : 0,
@@ -146,24 +166,23 @@ public class AdminService {
     public UserStatusUpdateResultDto updateUserStatus(
             String adminId, String targetUserId, UpdateUserStatusRequest req
     ) {
-        int updated = jdbcTemplate.update(
-                "UPDATE USERS SET status = ?, updated_at = ? WHERE id = ?",
-                req.status(), Timestamp.from(WibTimeUtil.nowWib().toInstant()), targetUserId
-        );
-        if (updated == 0) {
-            throw new BusinessException(HttpStatus.NOT_FOUND, ErrorCodeEnum.RECIPIENT_NOT_FOUND, "Pengguna tidak ditemukan.");
-        }
+        OffsetDateTime now = WibTimeUtil.nowWib();
+
+        AppUser user = appUserRepository.findById(targetUserId)
+                .orElseThrow(() -> new BusinessException(
+                        HttpStatus.NOT_FOUND, ErrorCodeEnum.RECIPIENT_NOT_FOUND, "Pengguna tidak ditemukan."));
+        user.setStatus(req.status());
+        user.setUpdatedAt(now);
+
         if (req.unlockPin()) {
-            jdbcTemplate.update(
-                    "UPDATE USER_CREDENTIALS SET pin_failed_count = 0, pin_locked_until = NULL, updated_at = ? WHERE user_id = ?",
-                    Timestamp.from(WibTimeUtil.nowWib().toInstant()), targetUserId
-            );
+            userCredentialRepository.findById(targetUserId).ifPresent(credential -> {
+                credential.setPinFailedCount(0);
+                credential.setPinLockedUntil(null);
+                credential.setUpdatedAt(now);
+            });
         }
         if (!UserStatusEnum.ACTIVE.name().equals(req.status())) {
-            jdbcTemplate.update(
-                    "UPDATE AUTH_SESSIONS SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
-                    Timestamp.from(WibTimeUtil.nowWib().toInstant()), targetUserId
-            );
+            authSessionRepository.revokeAllActiveByUserId(targetUserId, now);
         }
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("adminId", adminId);
