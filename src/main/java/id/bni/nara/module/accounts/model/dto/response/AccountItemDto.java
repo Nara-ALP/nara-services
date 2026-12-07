@@ -1,5 +1,7 @@
 package id.bni.nara.module.accounts.model.dto.response;
 
+import java.math.BigDecimal;
+
 public record AccountItemDto(
         String id,
         String productName,
@@ -7,7 +9,7 @@ public record AccountItemDto(
         String maskedAccountNumber,
         boolean isPrimary,
         String currency,
-        long effectiveBalance,
+        BigDecimal effectiveBalance,
         String cardTheme
 ) {
 }

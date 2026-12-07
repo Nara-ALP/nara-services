@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -106,8 +107,10 @@ public class TransactionsService {
                 default -> { }
             }
         } else if (month != null && !month.isBlank()) {
+            String normalizedMonth = month.trim();
+            YearMonth.parse(normalizedMonth);
             sql.append(" AND TO_CHAR(e.created_at AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM') = ? ");
-            params.add(month.trim());
+            params.add(normalizedMonth);
         }
 
         sql.append(" ORDER BY e.created_at DESC");

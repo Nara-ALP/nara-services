@@ -6,30 +6,33 @@ import id.bni.nara.common.constants.ErrorCodeEnum;
 import id.bni.nara.common.exception.error.BusinessException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
+import org.springframework.web.servlet.NoHandlerFoundException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+@Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
-
-    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
     /**
      * Request fields whose rejected value must never be echoed back in validation errors.
@@ -59,8 +62,8 @@ public class GlobalExceptionHandler {
                 .findFirst()
                 .map(FieldError::getDefaultMessage)
                 .orElse(ErrorCodeEnum.VALIDATION_ERROR.getMessage());
-        return buildErrorResponse(ErrorCodeEnum.VALIDATION_ERROR, HttpStatus.BAD_REQUEST, firstMsg, null,
-                validationErrors, request);
+        return buildErrorResponse(ErrorCodeEnum.VALIDATION_ERROR, ErrorCodeEnum.VALIDATION_ERROR.getHttpStatus(),
+                firstMsg, null, validationErrors, request);
     }
 
     @ExceptionHandler(ConstraintViolationException.class)
@@ -68,7 +71,11 @@ public class GlobalExceptionHandler {
             ConstraintViolationException ex,
             HttpServletRequest request
     ) {
-        return buildErrorResponse(ErrorCodeEnum.VALIDATION_ERROR, HttpStatus.BAD_REQUEST, ex.getMessage(), request);
+        String message = (ex.getMessage() != null && !ex.getMessage().isBlank())
+                ? ex.getMessage()
+                : ErrorCodeEnum.VALIDATION_ERROR.getMessage();
+        return buildErrorResponse(ErrorCodeEnum.VALIDATION_ERROR, ErrorCodeEnum.VALIDATION_ERROR.getHttpStatus(),
+                message, null, null, request);
     }
 
     @ExceptionHandler({
@@ -76,14 +83,38 @@ public class GlobalExceptionHandler {
             MissingRequestHeaderException.class,
             MissingServletRequestParameterException.class,
             MissingServletRequestPartException.class,
+            MethodArgumentTypeMismatchException.class,
             IllegalArgumentException.class
     })
     public ResponseEntity<ApiResponse<Void>> handleBadRequest(
             Exception ex,
             HttpServletRequest request
     ) {
-        return buildErrorResponse(ErrorCodeEnum.VALIDATION_ERROR, HttpStatus.BAD_REQUEST,
-                "Format permintaan tidak valid atau header wajib tidak ditemukan.", request);
+        return buildErrorResponse(ErrorCodeEnum.INVALID_REQUEST_FORMAT, request);
+    }
+
+    @ExceptionHandler(DateTimeParseException.class)
+    public ResponseEntity<ApiResponse<Void>> handleDateTimeParseException(
+            DateTimeParseException ex,
+            HttpServletRequest request
+    ) {
+        return buildErrorResponse(ErrorCodeEnum.INVALID_DATE_FORMAT, request);
+    }
+
+    @ExceptionHandler({NoResourceFoundException.class, NoHandlerFoundException.class})
+    public ResponseEntity<ApiResponse<Void>> handleNotFound(
+            Exception ex,
+            HttpServletRequest request
+    ) {
+        return buildErrorResponse(ErrorCodeEnum.RESOURCE_NOT_FOUND, request);
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMethodNotSupported(
+            HttpRequestMethodNotSupportedException ex,
+            HttpServletRequest request
+    ) {
+        return buildErrorResponse(ErrorCodeEnum.METHOD_NOT_ALLOWED, request);
     }
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)
@@ -91,8 +122,7 @@ public class GlobalExceptionHandler {
             MaxUploadSizeExceededException ex,
             HttpServletRequest request
     ) {
-        return buildErrorResponse(ErrorCodeEnum.VALIDATION_ERROR, HttpStatus.BAD_REQUEST,
-                "Ukuran file audio melebihi batas maksimal 5MB.", request);
+        return buildErrorResponse(ErrorCodeEnum.MAX_UPLOAD_SIZE_EXCEEDED, request);
     }
 
     @ExceptionHandler(AccessDeniedException.class)
@@ -100,8 +130,7 @@ public class GlobalExceptionHandler {
             AccessDeniedException ex,
             HttpServletRequest request
     ) {
-        return buildErrorResponse(ErrorCodeEnum.FORBIDDEN, HttpStatus.FORBIDDEN,
-                "Akses ditolak. Kamu tidak memiliki izin untuk resource ini.", request);
+        return buildErrorResponse(ErrorCodeEnum.FORBIDDEN, request);
     }
 
     @ExceptionHandler(AuthenticationException.class)
@@ -109,8 +138,7 @@ public class GlobalExceptionHandler {
             AuthenticationException ex,
             HttpServletRequest request
     ) {
-        return buildErrorResponse(ErrorCodeEnum.UNAUTHORIZED, HttpStatus.UNAUTHORIZED,
-                "Sesi tidak valid atau sudah berakhir. Silakan login kembali.", request);
+        return buildErrorResponse(ErrorCodeEnum.UNAUTHORIZED, request);
     }
 
     @ExceptionHandler(Exception.class)
@@ -130,7 +158,7 @@ public class GlobalExceptionHandler {
                 traceId
         );
         return ResponseEntity
-                .status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .status(ErrorCodeEnum.UNKNOWN_ERROR.getHttpStatus())
                 .body(ApiResponse.error(errorResponse));
     }
 
@@ -145,11 +173,9 @@ public class GlobalExceptionHandler {
 
     private ResponseEntity<ApiResponse<Void>> buildErrorResponse(
             ErrorCodeEnum errorCode,
-            HttpStatus status,
-            String message,
             HttpServletRequest request
     ) {
-        return buildErrorResponse(errorCode, status, message, null, null, request);
+        return buildErrorResponse(errorCode, errorCode.getHttpStatus(), errorCode.getMessage(), null, null, request);
     }
 
     private ResponseEntity<ApiResponse<Void>> buildErrorResponse(

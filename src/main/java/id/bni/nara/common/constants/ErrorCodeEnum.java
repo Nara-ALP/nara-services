@@ -26,6 +26,11 @@ public enum ErrorCodeEnum {
     INVALID_REFRESH_TOKEN("NARA-4016", "Invalid refresh token.", HttpStatus.UNAUTHORIZED),
     SESSION_INVALID("NARA-4017", "Invalid session. Please log in again.", HttpStatus.UNAUTHORIZED),
     REFRESH_TOKEN_EXPIRED("NARA-4018", "Refresh token has expired. Please log in again.", HttpStatus.UNAUTHORIZED),
+    RESOURCE_NOT_FOUND("NARA-4019", "Resource or endpoint not found.", HttpStatus.NOT_FOUND),
+    METHOD_NOT_ALLOWED("NARA-4020", "HTTP method is not allowed for this endpoint.", HttpStatus.METHOD_NOT_ALLOWED),
+    INVALID_REQUEST_FORMAT("NARA-4021", "Invalid request format or missing required header.", HttpStatus.BAD_REQUEST),
+    INVALID_DATE_FORMAT("NARA-4022", "Invalid date or period format. Use YYYY-MM-DD or YYYY-MM.", HttpStatus.BAD_REQUEST),
+    MAX_UPLOAD_SIZE_EXCEEDED("NARA-4023", "Uploaded audio file exceeds the maximum limit of 5MB.", HttpStatus.BAD_REQUEST),
 
     //Internal Server Error
     UNKNOWN_ERROR("NARA-5000", "An internal system error occurred. Please try again later.", HttpStatus.INTERNAL_SERVER_ERROR),

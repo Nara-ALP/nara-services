@@ -185,7 +185,7 @@ paths:
   # ==================== 2. ACCOUNTS, PROMOS & GROWTH ====================
   /api/v1/accounts:
     get:
-      tags: [Accounts, Promos & Growth]
+      tags: ["Accounts, Promos & Growth"]
       summary: Daftar rekening milik nasabah terautentikasi
       responses:
         '200':
@@ -208,7 +208,7 @@ paths:
 
   /api/v1/ewallets/summary:
     get:
-      tags: [Accounts, Promos & Growth]
+      tags: ["Accounts, Promos & Growth"]
       summary: Ringkasan e-wallet tertaut milik nasabah
       responses:
         '200':
@@ -231,7 +231,7 @@ paths:
 
   /api/v1/promos:
     get:
-      tags: [Accounts, Promos & Growth]
+      tags: ["Accounts, Promos & Growth"]
       summary: Daftar promo pre-login atau dashboard (publik)
       security: []
       parameters:
@@ -259,7 +259,7 @@ paths:
 
   /api/v1/growth/overview:
     get:
-      tags: [Accounts, Promos & Growth]
+      tags: ["Accounts, Promos & Growth"]
       summary: Portofolio dan katalog produk tabungan/investasi Growth
       responses:
         '200':
@@ -1586,8 +1586,7 @@ components:
           type: string
           example: IDR
         effectiveBalance:
-          type: integer
-          format: int64
+          type: number
         cardTheme:
           type: string
           enum: [orange, teal, dark]
@@ -1602,8 +1601,7 @@ components:
         isLinked:
           type: boolean
         balance:
-          type: integer
-          format: int64
+          type: number
           nullable: true
 
     PromoItemDto:
@@ -1630,14 +1628,11 @@ components:
         categoryName:
           type: string
         totalValue:
-          type: integer
-          format: int64
+          type: number
         growthAmount:
-          type: integer
-          format: int64
+          type: number
         growthPercentage:
           type: number
-          format: double
 
     GrowthProductItemDto:
       type: object
@@ -2146,7 +2141,7 @@ components:
         payload:
           type: object
           nullable: true
-          description: Polymorphic AssistantPayload (transfer, disambiguation, not_found, insufficient_balance, topup_bill, topup_bill_multi, mutation_query, spending_anomaly, quest_progress)
+          description: Polymorphic AssistantPayload (TRANSFER_INTENT, DISAMBIGUATION, NOT_FOUND, INSUFFICIENT_BALANCE, TOPUP_BILL_INTENT, TOPUP_BILL_MULTI, MUTATION_QUERY, SPENDING_ANOMALY, QUEST_PROGRESS)
           additionalProperties: true
 
     AssistantVoiceTranscribeResponse:

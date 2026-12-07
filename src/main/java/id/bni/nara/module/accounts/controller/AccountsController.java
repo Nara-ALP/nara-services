@@ -2,6 +2,7 @@ package id.bni.nara.module.accounts.controller;
 
 import id.bni.nara.common.api.ApiResponse;
 import id.bni.nara.common.security.AuthPrincipal;
+import id.bni.nara.module.accounts.model.constants.PromoPlacementEnum;
 import id.bni.nara.module.accounts.model.dto.response.AccountItemDto;
 import id.bni.nara.module.accounts.model.dto.response.EwalletSummaryItemDto;
 import id.bni.nara.module.accounts.model.dto.response.GrowthOverviewDataDto;
@@ -45,7 +46,7 @@ public class AccountsController {
     @SecurityRequirements
     @Operation(summary = "Daftar promo pre-login atau dashboard (publik)")
     public ApiResponse<List<PromoItemDto>> getPromos(
-            @RequestParam(defaultValue = "prelogin") String placement
+            @RequestParam(defaultValue = PromoPlacementEnum.PRELOGIN_CODE) String placement
     ) {
         return ApiResponse.success(accountsService.getPromos(placement));
     }
