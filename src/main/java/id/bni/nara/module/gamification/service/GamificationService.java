@@ -10,18 +10,25 @@ import id.bni.nara.module.gamification.model.dto.response.FinancialClassDto;
 import id.bni.nara.module.gamification.model.dto.response.QuestItemDto;
 import id.bni.nara.module.gamification.model.dto.response.RewardsWalletDataDto;
 import id.bni.nara.module.gamification.model.dto.response.VoucherItemDto;
-import org.springframework.dao.DuplicateKeyException;
+import id.bni.nara.module.gamification.model.entity.RpgProfile;
+import id.bni.nara.module.gamification.model.entity.UserBadge;
+import id.bni.nara.module.gamification.model.entity.UserQuest;
+import id.bni.nara.module.gamification.model.entity.UserVoucher;
+import id.bni.nara.module.gamification.repository.RpgProfileRepository;
+import id.bni.nara.module.gamification.repository.UserBadgeRepository;
+import id.bni.nara.module.gamification.repository.UserQuestRepository;
+import id.bni.nara.module.gamification.repository.UserVoucherRepository;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
-import java.sql.Timestamp;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -30,12 +37,25 @@ public class GamificationService {
 
     private static final int QUEST_CLAIM_XP = 150;
     private static final int BADGE_UNLOCK_XP = 25;
+    private static final String DEFAULT_BADGE_TITLE = "Lencana Spesial";
 
-    private final JdbcTemplate jdbcTemplate;
+    private final UserQuestRepository userQuestRepository;
+    private final UserBadgeRepository userBadgeRepository;
+    private final UserVoucherRepository userVoucherRepository;
+    private final RpgProfileRepository rpgProfileRepository;
     private final ObjectMapper objectMapper;
 
-    public GamificationService(JdbcTemplate jdbcTemplate, ObjectMapper objectMapper) {
-        this.jdbcTemplate = jdbcTemplate;
+    public GamificationService(
+            UserQuestRepository userQuestRepository,
+            UserBadgeRepository userBadgeRepository,
+            UserVoucherRepository userVoucherRepository,
+            RpgProfileRepository rpgProfileRepository,
+            ObjectMapper objectMapper
+    ) {
+        this.userQuestRepository = userQuestRepository;
+        this.userBadgeRepository = userBadgeRepository;
+        this.userVoucherRepository = userVoucherRepository;
+        this.rpgProfileRepository = rpgProfileRepository;
         this.objectMapper = objectMapper;
     }
 
@@ -50,16 +70,9 @@ public class GamificationService {
 
     @Transactional
     public QuestItemDto acceptQuest(String userId, String questId) {
-        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT id, status FROM USER_QUESTS WHERE id = ? AND user_id = ? FOR UPDATE",
-                questId, userId
-        );
-        if (rows.isEmpty()) {
-            throw new BusinessException(HttpStatus.NOT_FOUND, ErrorCodeEnum.RECIPIENT_NOT_FOUND, "Quest tidak ditemukan.");
-        }
-        String status = String.valueOf(rows.getFirst().get("STATUS"));
-        if ("OFFERED".equals(status)) {
-            jdbcTemplate.update("UPDATE USER_QUESTS SET status = 'ACTIVE' WHERE id = ? AND user_id = ?", questId, userId);
+        UserQuest quest = findQuestForUpdate(userId, questId);
+        if ("OFFERED".equals(quest.getStatus())) {
+            quest.setStatus("ACTIVE");
         }
         return loadQuests(userId).stream()
                 .filter(q -> q.id().equals(questId))
@@ -69,23 +82,9 @@ public class GamificationService {
 
     @Transactional
     public RewardsWalletDataDto claimQuestReward(String userId, String questId) {
-        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                """
-                SELECT id, quest_type, category_code, title, target_limit, current_spend,
-                       target_count, current_count, status, reward_badge_code,
-                       reward_voucher_title, reward_discount_amount
-                FROM USER_QUESTS
-                WHERE id = ? AND user_id = ?
-                FOR UPDATE
-                """,
-                questId, userId
-        );
-        if (rows.isEmpty()) {
-            throw new BusinessException(HttpStatus.NOT_FOUND, ErrorCodeEnum.RECIPIENT_NOT_FOUND, "Quest tidak ditemukan.");
-        }
+        UserQuest quest = findQuestForUpdate(userId, questId);
 
-        Map<String, Object> q = rows.getFirst();
-        String status = String.valueOf(q.get("STATUS"));
+        String status = quest.getStatus();
         if ("CLAIMED".equals(status)) {
             throw new BusinessException(ErrorCodeEnum.DUPLICATE_TRANSACTION, "Hadiah quest ini sudah pernah diklaim.");
         }
@@ -94,17 +93,16 @@ public class GamificationService {
                     "Terima quest terlebih dahulu sebelum mengklaim hadiah.");
         }
 
-        String questType = String.valueOf(q.get("QUEST_TYPE"));
-        if ("SPEND_CAP".equals(questType)) {
-            long limit = toLong(q.get("TARGET_LIMIT"));
-            long spend = toLong(q.get("CURRENT_SPEND"));
+        if ("SPEND_CAP".equals(quest.getQuestType())) {
+            long limit = toLong(quest.getTargetLimit());
+            long spend = toLong(quest.getCurrentSpend());
             if (spend > limit) {
                 throw new BusinessException(HttpStatus.UNPROCESSABLE_CONTENT, ErrorCodeEnum.VALIDATION_ERROR,
                         "Pengeluaran sudah melebihi batas hemat quest ini.");
             }
         } else {
-            int targetCount = toInt(q.get("TARGET_COUNT"));
-            int currentCount = toInt(q.get("CURRENT_COUNT"));
+            int targetCount = toInt(quest.getTargetCount());
+            int currentCount = toInt(quest.getCurrentCount());
             if (currentCount < targetCount) {
                 throw new BusinessException(HttpStatus.UNPROCESSABLE_CONTENT, ErrorCodeEnum.VALIDATION_ERROR,
                         "Progres aktivitas belum mencapai target (" + currentCount + "/" + targetCount + ").");
@@ -112,46 +110,38 @@ public class GamificationService {
         }
 
         OffsetDateTime now = WibTimeUtil.nowWib();
-        jdbcTemplate.update(
-                "UPDATE USER_QUESTS SET status = 'CLAIMED', claimed_at = ? WHERE id = ? AND user_id = ?",
-                Timestamp.from(now.toInstant()), questId, userId
-        );
+        quest.setStatus("CLAIMED");
+        quest.setClaimedAt(now);
 
         int xpGain = QUEST_CLAIM_XP;
-        String rewardBadgeCode = q.get("REWARD_BADGE_CODE") != null ? String.valueOf(q.get("REWARD_BADGE_CODE")) : null;
+        String rewardBadgeCode = quest.getRewardBadgeCode();
         if (rewardBadgeCode != null && !rewardBadgeCode.isBlank()) {
-            int unlockedNow = jdbcTemplate.update(
-                    """
-                    UPDATE USER_BADGES
-                    SET progress_current = progress_target,
-                        is_unlocked = 1,
-                        unlocked_at = ?
-                    WHERE user_id = ? AND badge_code = ? AND is_unlocked = 0
-                    """,
-                    Timestamp.from(now.toInstant()), userId, rewardBadgeCode
-            );
-            if (unlockedNow > 0) {
+            UserBadge badge = userBadgeRepository.findByUserIdAndBadgeCodeForUpdate(userId, rewardBadgeCode)
+                    .orElse(null);
+            if (badge != null && !badge.isUnlockedBadge()) {
+                badge.setProgressCurrent(badge.getProgressTarget());
+                badge.setIsUnlocked(1);
+                badge.setUnlockedAt(now);
                 xpGain += BADGE_UNLOCK_XP;
             }
         }
 
-        awardHealthyXp(userId, xpGain);
+        awardHealthyXp(userId, xpGain, now);
 
+        UserVoucher voucher = new UserVoucher();
+        voucher.setId("vch_" + CryptoHashUtil.newUuid().substring(0, 8));
+        voucher.setUserId(userId);
+        voucher.setSourceQuestId(questId);
+        voucher.setTitle(quest.getRewardVoucherTitle());
+        voucher.setMerchantScope("Tenant Partner BNI & QRIS");
+        voucher.setDiscountAmount(quest.getRewardDiscountAmount());
+        voucher.setStatus("AVAILABLE");
+        voucher.setExpiresAt(now.plusDays(30));
+        voucher.setCreatedAt(now);
         try {
-            jdbcTemplate.update(
-                    """
-                    INSERT INTO USER_VOUCHERS (id, user_id, source_quest_id, title, merchant_scope, discount_amount, status, expires_at)
-                    VALUES (?, ?, ?, ?, ?, ?, 'AVAILABLE', ?)
-                    """,
-                    "vch_" + CryptoHashUtil.newUuid().substring(0, 8),
-                    userId,
-                    questId,
-                    String.valueOf(q.get("REWARD_VOUCHER_TITLE")),
-                    "Tenant Partner BNI & QRIS",
-                    toLong(q.get("REWARD_DISCOUNT_AMOUNT")),
-                    Timestamp.from(now.plusDays(30).toInstant())
-            );
-        } catch (DuplicateKeyException ex) {
+            // Flush now so a unique-constraint violation surfaces here, not at commit.
+            userVoucherRepository.saveAndFlush(voucher);
+        } catch (DataIntegrityViolationException ex) {
             throw new BusinessException(ErrorCodeEnum.DUPLICATE_TRANSACTION, "Voucher quest sudah pernah diterbitkan.");
         }
 
@@ -160,25 +150,15 @@ public class GamificationService {
 
     @Transactional
     public VoucherItemDto redeemVoucher(String userId, String voucherId) {
-        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT id, status FROM USER_VOUCHERS WHERE id = ? AND user_id = ? FOR UPDATE",
-                voucherId, userId
-        );
-        if (rows.isEmpty()) {
-            throw new BusinessException(HttpStatus.NOT_FOUND, ErrorCodeEnum.RECIPIENT_NOT_FOUND, "Voucher tidak ditemukan.");
-        }
-        String status = String.valueOf(rows.getFirst().get("STATUS"));
-        if ("USED".equals(status)) {
+        UserVoucher voucher = userVoucherRepository.findByIdAndUserIdForUpdate(voucherId, userId)
+                .orElseThrow(() -> new BusinessException(
+                        HttpStatus.NOT_FOUND, ErrorCodeEnum.RECIPIENT_NOT_FOUND, "Voucher tidak ditemukan."));
+        if ("USED".equals(voucher.getStatus())) {
             throw new BusinessException(ErrorCodeEnum.DUPLICATE_TRANSACTION, "Voucher ini sudah pernah digunakan.");
         }
-        jdbcTemplate.update(
-                "UPDATE USER_VOUCHERS SET status = 'USED', used_at = ? WHERE id = ? AND user_id = ?",
-                Timestamp.from(WibTimeUtil.nowWib().toInstant()), voucherId, userId
-        );
-        return loadVouchers(userId).stream()
-                .filter(v -> v.id().equals(voucherId))
-                .findFirst()
-                .orElseThrow();
+        voucher.setStatus("USED");
+        voucher.setUsedAt(WibTimeUtil.nowWib());
+        return toVoucherDto(voucher);
     }
 
     @Transactional
@@ -187,11 +167,7 @@ public class GamificationService {
         if (requested.size() > 3) {
             throw new BusinessException(ErrorCodeEnum.VALIDATION_ERROR, "Maksimal hanya 3 badge yang dapat dipajang di Beranda.");
         }
-        List<String> unlockedIds = jdbcTemplate.queryForList(
-                "SELECT id FROM USER_BADGES WHERE user_id = ? AND is_unlocked = 1",
-                String.class,
-                userId
-        );
+        List<String> unlockedIds = userBadgeRepository.findUnlockedIdsByUserId(userId);
         for (String id : requested) {
             if (!unlockedIds.contains(id)) {
                 throw new BusinessException(ErrorCodeEnum.VALIDATION_ERROR,
@@ -199,25 +175,60 @@ public class GamificationService {
             }
         }
         String json = objectMapper.writeValueAsString(requested);
-        jdbcTemplate.update(
-                "UPDATE RPG_PROFILES SET pinned_badge_ids_json = ?, updated_at = ? WHERE user_id = ?",
-                json, Timestamp.from(WibTimeUtil.nowWib().toInstant()), userId
-        );
+        rpgProfileRepository.findById(userId).ifPresent(profile -> {
+            profile.setPinnedBadgeIdsJson(json);
+            profile.setUpdatedAt(WibTimeUtil.nowWib());
+        });
         return getRewardsWallet(userId);
     }
 
-    private void awardHealthyXp(String userId, int xpDelta) {
-        List<Map<String, Object>> profRows = jdbcTemplate.queryForList(
-                "SELECT rpg_level, xp, next_level_xp FROM RPG_PROFILES WHERE user_id = ? FOR UPDATE",
-                userId
-        );
-        if (profRows.isEmpty()) {
+    public List<QuestItemDto> loadQuests(String userId) {
+        OffsetDateTime now = WibTimeUtil.nowWib();
+        Map<String, String> badgeTitleByCode = new HashMap<>();
+        for (UserBadge badge : userBadgeRepository.findAllByUserIdOrdered(userId)) {
+            badgeTitleByCode.put(badge.getBadgeCode(), badge.getTitle());
+        }
+        return userQuestRepository.findByUserIdOrderByCreatedAtAsc(userId).stream()
+                .map(q -> {
+                    OffsetDateTime exp = q.getExpiresAt();
+                    int remDays = exp != null ? (int) Math.max(0, ChronoUnit.DAYS.between(now, exp)) : 0;
+                    String badgeTitle = q.getRewardBadgeCode() != null
+                            ? badgeTitleByCode.getOrDefault(q.getRewardBadgeCode(), DEFAULT_BADGE_TITLE)
+                            : DEFAULT_BADGE_TITLE;
+                    return new QuestItemDto(
+                            q.getId(),
+                            q.getCategoryCode(),
+                            q.getTitle(),
+                            q.getDescription() != null ? q.getDescription() : q.getTitle(),
+                            toLong(q.getTargetLimit()),
+                            toLong(q.getCurrentSpend()),
+                            remDays,
+                            badgeTitle,
+                            q.getRewardVoucherTitle(),
+                            toLong(q.getRewardDiscountAmount()),
+                            q.getStatus(),
+                            q.getQuestType(),
+                            q.getTargetCount(),
+                            q.getCurrentCount() != null ? q.getCurrentCount() : 0
+                    );
+                })
+                .toList();
+    }
+
+    private UserQuest findQuestForUpdate(String userId, String questId) {
+        return userQuestRepository.findByIdAndUserIdForUpdate(questId, userId)
+                .orElseThrow(() -> new BusinessException(
+                        HttpStatus.NOT_FOUND, ErrorCodeEnum.RECIPIENT_NOT_FOUND, "Quest tidak ditemukan."));
+    }
+
+    private void awardHealthyXp(String userId, int xpDelta, OffsetDateTime now) {
+        RpgProfile profile = rpgProfileRepository.findByUserIdForUpdate(userId).orElse(null);
+        if (profile == null) {
             return;
         }
-        Map<String, Object> prof = profRows.getFirst();
-        int level = toInt(prof.get("RPG_LEVEL"));
-        int xp = toInt(prof.get("XP")) + xpDelta;
-        int nextLevelXp = toInt(prof.get("NEXT_LEVEL_XP"));
+        int level = toInt(profile.getRpgLevel());
+        int xp = toInt(profile.getXp()) + xpDelta;
+        int nextLevelXp = toInt(profile.getNextLevelXp());
 
         while (xp >= nextLevelXp) {
             xp -= nextLevelXp;
@@ -225,137 +236,69 @@ public class GamificationService {
             nextLevelXp += 150;
         }
 
-        jdbcTemplate.update(
-                "UPDATE RPG_PROFILES SET rpg_level = ?, xp = ?, next_level_xp = ?, updated_at = ? WHERE user_id = ?",
-                level, xp, nextLevelXp, Timestamp.from(WibTimeUtil.nowWib().toInstant()), userId
-        );
-    }
-
-    public List<QuestItemDto> loadQuests(String userId) {
-        OffsetDateTime now = WibTimeUtil.nowWib();
-        return jdbcTemplate.query(
-                """
-                SELECT q.id, q.quest_type, q.category_code, q.title, q.description,
-                       q.target_limit, q.current_spend, q.target_count, q.current_count,
-                       q.status, q.reward_badge_code, q.reward_voucher_title,
-                       q.reward_discount_amount, q.expires_at,
-                       COALESCE(b.title, 'Lencana Spesial') AS badge_title
-                FROM USER_QUESTS q
-                LEFT JOIN USER_BADGES b ON b.user_id = q.user_id AND b.badge_code = q.reward_badge_code
-                WHERE q.user_id = ?
-                ORDER BY q.created_at ASC
-                """,
-                (rs, rowNum) -> {
-                    OffsetDateTime exp = rs.getObject("expires_at", OffsetDateTime.class);
-                    int remDays = exp != null ? (int) Math.max(0, ChronoUnit.DAYS.between(now, exp)) : 0;
-                    BigDecimal limit = rs.getBigDecimal("target_limit");
-                    BigDecimal spend = rs.getBigDecimal("current_spend");
-                    BigDecimal disc = rs.getBigDecimal("reward_discount_amount");
-                    Integer tCount = rs.getObject("target_count") != null ? rs.getInt("target_count") : null;
-                    Integer cCount = rs.getObject("current_count") != null ? rs.getInt("current_count") : 0;
-                    return new QuestItemDto(
-                            rs.getString("id"),
-                            rs.getString("category_code"),
-                            rs.getString("title"),
-                            rs.getString("description") != null ? rs.getString("description") : rs.getString("title"),
-                            limit != null ? limit.longValue() : 0L,
-                            spend != null ? spend.longValue() : 0L,
-                            remDays,
-                            rs.getString("badge_title"),
-                            rs.getString("reward_voucher_title"),
-                            disc != null ? disc.longValue() : 0L,
-                            rs.getString("status"),
-                            rs.getString("quest_type"),
-                            tCount,
-                            cCount
-                    );
-                },
-                userId
-        );
+        profile.setRpgLevel(level);
+        profile.setXp(xp);
+        profile.setNextLevelXp(nextLevelXp);
+        profile.setUpdatedAt(now);
     }
 
     private AssistantRpgProfileDto loadProfile(String userId) {
-        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                """
-                SELECT rpg_level, xp, next_level_xp, streak_days, financial_class_code, pinned_badge_ids_json
-                FROM RPG_PROFILES WHERE user_id = ?
-                """,
-                userId
-        );
-        if (rows.isEmpty()) {
+        RpgProfile profile = rpgProfileRepository.findById(userId).orElse(null);
+        if (profile == null) {
             return new AssistantRpgProfileDto(1, 0, 200, 0, List.of(),
                     new FinancialClassDto("THE_STRATEGIST", "The Strategist",
                             "Aktif menjaga keseimbangan transaksi harian dan menyisihkan aset."));
         }
-        Map<String, Object> row = rows.getFirst();
         List<String> pinned = List.of();
-        Object pinnedRaw = row.get("PINNED_BADGE_IDS_JSON");
-        if (pinnedRaw != null) {
+        if (profile.getPinnedBadgeIdsJson() != null) {
             try {
-                pinned = objectMapper.readValue(String.valueOf(pinnedRaw), new TypeReference<>() {});
+                pinned = objectMapper.readValue(profile.getPinnedBadgeIdsJson(), new TypeReference<>() {});
             } catch (Exception ignored) {
                 pinned = List.of();
             }
         }
-        String classCode = String.valueOf(row.get("FINANCIAL_CLASS_CODE"));
         return new AssistantRpgProfileDto(
-                toInt(row.get("RPG_LEVEL")),
-                toInt(row.get("XP")),
-                toInt(row.get("NEXT_LEVEL_XP")),
-                toInt(row.get("STREAK_DAYS")),
+                toInt(profile.getRpgLevel()),
+                toInt(profile.getXp()),
+                toInt(profile.getNextLevelXp()),
+                toInt(profile.getStreakDays()),
                 pinned,
-                financialClassMeta(classCode)
+                financialClassMeta(String.valueOf(profile.getFinancialClassCode()))
         );
     }
 
     private List<BadgeItemDto> loadBadges(String userId) {
-        return jdbcTemplate.query(
-                """
-                SELECT id, title, description, icon_key, tier, category,
-                       progress_current, progress_target, is_unlocked, unlocked_at
-                FROM USER_BADGES
-                WHERE user_id = ?
-                ORDER BY is_unlocked DESC, id ASC
-                """,
-                (rs, rowNum) -> {
-                    OffsetDateTime unlockedAt = rs.getObject("unlocked_at", OffsetDateTime.class);
-                    return new BadgeItemDto(
-                            rs.getString("id"),
-                            rs.getString("title"),
-                            rs.getString("description") != null ? rs.getString("description") : "",
-                            rs.getString("icon_key"),
-                            rs.getString("tier"),
-                            rs.getString("category"),
-                            rs.getInt("progress_current"),
-                            rs.getInt("progress_target"),
-                            rs.getInt("is_unlocked") == 1,
-                            unlockedAt != null ? WibTimeUtil.formatShortDate(unlockedAt) : null
-                    );
-                },
-                userId
-        );
+        return userBadgeRepository.findAllByUserIdOrdered(userId).stream()
+                .map(b -> new BadgeItemDto(
+                        b.getId(),
+                        b.getTitle(),
+                        b.getDescription() != null ? b.getDescription() : "",
+                        b.getIconKey(),
+                        b.getTier(),
+                        b.getCategory(),
+                        toInt(b.getProgressCurrent()),
+                        toInt(b.getProgressTarget()),
+                        b.isUnlockedBadge(),
+                        b.getUnlockedAt() != null ? WibTimeUtil.formatShortDate(b.getUnlockedAt()) : null
+                ))
+                .toList();
     }
 
     private List<VoucherItemDto> loadVouchers(String userId) {
-        return jdbcTemplate.query(
-                """
-                SELECT id, title, merchant_scope, discount_amount, status, expires_at
-                FROM USER_VOUCHERS
-                WHERE user_id = ?
-                ORDER BY created_at DESC
-                """,
-                (rs, rowNum) -> {
-                    OffsetDateTime exp = rs.getObject("expires_at", OffsetDateTime.class);
-                    return new VoucherItemDto(
-                            rs.getString("id"),
-                            rs.getString("title"),
-                            rs.getString("merchant_scope"),
-                            rs.getBigDecimal("discount_amount").longValue(),
-                            exp != null ? "Berlaku s.d. " + WibTimeUtil.formatShortDate(exp) : "Berlaku",
-                            rs.getString("status")
-                    );
-                },
-                userId
+        return userVoucherRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
+                .map(this::toVoucherDto)
+                .toList();
+    }
+
+    private VoucherItemDto toVoucherDto(UserVoucher v) {
+        OffsetDateTime exp = v.getExpiresAt();
+        return new VoucherItemDto(
+                v.getId(),
+                v.getTitle(),
+                v.getMerchantScope(),
+                toLong(v.getDiscountAmount()),
+                exp != null ? "Berlaku s.d. " + WibTimeUtil.formatShortDate(exp) : "Berlaku",
+                v.getStatus()
         );
     }
 
@@ -367,13 +310,11 @@ public class GamificationService {
         };
     }
 
-    private long toLong(Object val) {
-        if (val == null) return 0L;
-        return ((Number) val).longValue();
+    private static long toLong(BigDecimal val) {
+        return val == null ? 0L : val.longValue();
     }
 
-    private int toInt(Object val) {
-        if (val == null) return 0;
-        return ((Number) val).intValue();
+    private static int toInt(Integer val) {
+        return val == null ? 0 : val;
     }
 }

@@ -1,16 +1,18 @@
 package id.bni.nara.module.gamification.service;
 
-import org.springframework.jdbc.core.JdbcTemplate;
+import id.bni.nara.module.gamification.repository.UserQuestRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
 
 @Service
 public class QuestSyncService {
 
-    private final JdbcTemplate jdbcTemplate;
+    private final UserQuestRepository userQuestRepository;
 
-    public QuestSyncService(JdbcTemplate jdbcTemplate) {
-        this.jdbcTemplate = jdbcTemplate;
+    public QuestSyncService(UserQuestRepository userQuestRepository) {
+        this.userQuestRepository = userQuestRepository;
     }
 
     /**
@@ -22,32 +24,7 @@ public class QuestSyncService {
         if (amount <= 0) {
             return;
         }
-        jdbcTemplate.update(
-                """
-                UPDATE USER_QUESTS
-                SET current_spend = current_spend + ?
-                WHERE user_id = ?
-                  AND status = 'ACTIVE'
-                  AND quest_type = 'SPEND_CAP'
-                  AND (category_code = ? OR category_code = 'ALL')
-                """,
-                amount, userId, categoryCode
-        );
-
-        jdbcTemplate.update(
-                """
-                UPDATE USER_QUESTS
-                SET current_count = current_count + 1,
-                    status = CASE
-                        WHEN target_count IS NOT NULL AND (current_count + 1) >= target_count THEN 'COMPLETED'
-                        ELSE status
-                    END
-                WHERE user_id = ?
-                  AND status = 'ACTIVE'
-                  AND quest_type = 'ACTION_COUNT'
-                  AND (category_code = ? OR category_code = 'ALL')
-                """,
-                userId, categoryCode
-        );
+        userQuestRepository.addSpendToActiveSpendCapQuests(userId, categoryCode, BigDecimal.valueOf(amount));
+        userQuestRepository.incrementActiveActionCountQuests(userId, categoryCode);
     }
 }
