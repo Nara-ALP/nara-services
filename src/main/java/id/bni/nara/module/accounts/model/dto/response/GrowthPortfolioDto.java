@@ -1,9 +1,11 @@
 package id.bni.nara.module.accounts.model.dto.response;
 
+import java.math.BigDecimal;
+
 public record GrowthPortfolioDto(
         String categoryName,
-        long totalValue,
-        long growthAmount,
-        double growthPercentage
+        BigDecimal totalValue,
+        BigDecimal growthAmount,
+        BigDecimal growthPercentage
 ) {
 }

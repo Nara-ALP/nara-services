@@ -104,22 +104,24 @@ public class SecurityConfig {
 
     @Bean
     public CorsConfigurationSource corsConfigurationSource(SecurityProperties props) {
-        CorsConfiguration cfg = new CorsConfiguration();
-        cfg.setAllowedOriginPatterns(List.of("*"));
+        CorsConfiguration corsConfig = new CorsConfiguration();
+        corsConfig.setAllowedOriginPatterns(List.of("*"));
         if (!props.allowedOriginList().isEmpty()) {
-            cfg.setAllowedOriginPatterns(props.allowedOriginList());
+            corsConfig.setAllowedOriginPatterns(props.allowedOriginList());
         }
-        cfg.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        cfg.setAllowedHeaders(List.of(
+        corsConfig.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
+        corsConfig.setAllowedHeaders(List.of(
                 "Authorization",
                 "Content-Type",
                 "X-App-Version",
                 "X-Device-Id",
+                "X-Request-Id",
                 "Idempotency-Key"
         ));
-        cfg.setAllowCredentials(true);
+        corsConfig.setExposedHeaders(List.of("X-Request-Id"));
+        corsConfig.setAllowCredentials(true);
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
-        source.registerCorsConfiguration("/**", cfg);
+        source.registerCorsConfiguration("/**", corsConfig);
         return source;
     }
 }

@@ -441,7 +441,7 @@ public class TransfersService {
         List<Map<String, Object>> draftRows = jdbcTemplate.queryForList(
                 """
                 SELECT d.id, d.user_id, d.recipient_id, d.dest_bank_code, d.dest_account_number,
-                       d.dest_account_holder_name, d.draft_state, b.short_name AS bank_name, b.is_home_bank
+                       d.dest_account_holder_name, d.amount, d.draft_state, b.short_name AS bank_name, b.is_home_bank
                 FROM v_transfer_draft_state d
                 JOIN BANKS b ON b.bank_code = d.dest_bank_code
                 WHERE d.token_hash = ?
@@ -462,6 +462,13 @@ public class TransfersService {
         }
         if (!"ACTIVE".equals(draftState)) {
             throw new BusinessException(ErrorCodeEnum.VALIDATION_ERROR, "Sesi konfirmasi transfer sudah kedaluwarsa. Ulangi inquiry.");
+        }
+        if (draft.get("AMOUNT") instanceof Number draftAmount && draftAmount.longValue() != request.amount()) {
+            throw new BusinessException(
+                    ErrorCodeEnum.VALIDATION_ERROR,
+                    "Nominal transfer tidak sesuai dengan draf inquiry.",
+                    Map.of("expectedAmount", draftAmount.longValue(), "requestedAmount", request.amount())
+            );
         }
 
         String draftId = String.valueOf(draft.get("ID"));

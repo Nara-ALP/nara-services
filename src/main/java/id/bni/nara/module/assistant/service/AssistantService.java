@@ -9,12 +9,12 @@ import id.bni.nara.common.util.CategoryMetaCatalog;
 import id.bni.nara.common.util.CryptoHashUtil;
 import id.bni.nara.common.util.IdrFormatter;
 import id.bni.nara.common.util.WibTimeUtil;
+import id.bni.nara.module.accounts.mapper.AccountMapper;
 import id.bni.nara.module.accounts.model.dto.response.AccountItemDto;
 import id.bni.nara.module.accounts.model.entity.Account;
 import id.bni.nara.module.accounts.model.entity.EwalletAccount;
 import id.bni.nara.module.accounts.repository.AccountRepository;
 import id.bni.nara.module.accounts.repository.EwalletAccountRepository;
-import id.bni.nara.module.accounts.service.AccountsService;
 import id.bni.nara.module.assistant.ai.AiProviderRouter;
 import id.bni.nara.module.assistant.ai.ExtractedNluIntent;
 import id.bni.nara.module.assistant.ai.LlmNluProvider;
@@ -77,6 +77,7 @@ public class AssistantService {
     private final JdbcTemplate jdbcTemplate;
     private final AccountRepository accountRepository;
     private final EwalletAccountRepository ewalletRepository;
+    private final AccountMapper accountMapper;
     private final Tier0IndonesianParser tier0Parser;
     private final RecipientSlotResolver recipientSlotResolver;
     private final AiProviderRouter aiProviderRouter;
@@ -92,6 +93,7 @@ public class AssistantService {
             JdbcTemplate jdbcTemplate,
             AccountRepository accountRepository,
             EwalletAccountRepository ewalletRepository,
+            AccountMapper accountMapper,
             Tier0IndonesianParser tier0Parser,
             RecipientSlotResolver recipientSlotResolver,
             AiProviderRouter aiProviderRouter,
@@ -106,6 +108,7 @@ public class AssistantService {
         this.jdbcTemplate = jdbcTemplate;
         this.accountRepository = accountRepository;
         this.ewalletRepository = ewalletRepository;
+        this.accountMapper = accountMapper;
         this.tier0Parser = tier0Parser;
         this.recipientSlotResolver = recipientSlotResolver;
         this.aiProviderRouter = aiProviderRouter;
@@ -331,7 +334,7 @@ public class AssistantService {
         if (available < required) {
             List<AccountItemDto> alternatives = accounts.stream()
                     .filter(a -> !a.getId().equals(source.getId()) && a.getEffectiveBalance().longValue() >= required)
-                    .map(AccountsService::toDto)
+                    .map(accountMapper::toAccountItemDto)
                     .toList();
             return new AssistantChatResponse(
                     intentId, "INSUFFICIENT_BALANCE",
@@ -341,7 +344,7 @@ public class AssistantService {
                             "INSUFFICIENT_BALANCE",
                             required,
                             available,
-                            AccountsService.toDto(source),
+                            accountMapper.toAccountItemDto(source),
                             alternatives,
                             new PendingTargetDto("TRANSFER", bankCode, accNum, amount)
                     )
@@ -379,7 +382,7 @@ public class AssistantService {
                 new AssistantTransferPayload(
                         "TRANSFER_INTENT",
                         inquiry,
-                        AccountsService.toDto(source),
+                        accountMapper.toAccountItemDto(source),
                         amount,
                         adminFee,
                         isExtreme,
@@ -450,14 +453,14 @@ public class AssistantService {
         if (available < required) {
             List<AccountItemDto> alternatives = accounts.stream()
                     .filter(a -> !a.getId().equals(source.getId()) && a.getEffectiveBalance().longValue() >= required)
-                    .map(AccountsService::toDto)
+                    .map(accountMapper::toAccountItemDto)
                     .toList();
             return new AssistantChatResponse(
                     intentId, "INSUFFICIENT_BALANCE",
                     "Saldo rekening " + source.getProductName() + " tidak cukup untuk top-up " + IdrFormatter.formatIdr(required) + ".",
                     new AssistantInsufficientBalancePayload(
                             "INSUFFICIENT_BALANCE", required, available,
-                            AccountsService.toDto(source), alternatives, null
+                            accountMapper.toAccountItemDto(source), alternatives, null
                     )
             );
         }
@@ -495,7 +498,7 @@ public class AssistantService {
                         "TOPUP_BILL_INTENT",
                         toEwalletOptionDto(targetWallet),
                         amount,
-                        AccountsService.toDto(source),
+                        accountMapper.toAccountItemDto(source),
                         inquiryToken
                 )
         );
@@ -736,7 +739,7 @@ public class AssistantService {
 
         // 2. Validate single-use e-wallet draft via v_ewallet_draft_state
         List<Map<String, Object>> draftRows = jdbcTemplate.queryForList(
-                "SELECT id, user_id, ewallet_account_id, intent_id, draft_state FROM v_ewallet_draft_state WHERE token_hash = ?",
+                "SELECT id, user_id, ewallet_account_id, intent_id, amount, fee_amount, draft_state FROM v_ewallet_draft_state WHERE token_hash = ?",
                 CryptoHashUtil.sha256Hex(req.inquiryToken().trim())
         );
         if (draftRows.isEmpty()) {
@@ -752,6 +755,13 @@ public class AssistantService {
         }
         if (!"ACTIVE".equals(draftState)) {
             throw new BusinessException(ErrorCodeEnum.VALIDATION_ERROR, "Sesi top-up e-wallet sudah kedaluwarsa.");
+        }
+        if (draft.get("AMOUNT") instanceof Number draftAmount && draftAmount.longValue() != req.amount()) {
+            throw new BusinessException(
+                    ErrorCodeEnum.VALIDATION_ERROR,
+                    "Nominal top-up tidak sesuai dengan draf inquiry.",
+                    Map.of("expectedAmount", draftAmount.longValue(), "requestedAmount", req.amount())
+            );
         }
 
         String draftId = String.valueOf(draft.get("ID"));

@@ -131,6 +131,11 @@ Subjek rate limit dihitung berdasarkan `userId` (jika sudah terautentikasi) atau
 | `NARA-4016` | `401 Unauthorized` | `Invalid refresh token.` | Refresh token tidak cocok di DB |
 | `NARA-4017` | `401 Unauthorized` | `Invalid session. Please log in again.` | Sesi revoked/replay/tidak valid — hapus token lokal & login ulang |
 | `NARA-4018` | `401 Unauthorized` | `Refresh token has expired. Please log in again.` | Refresh token melewati 7 hari — login ulang |
+| `NARA-4019` | `404 Not Found` | `Resource or endpoint not found.` | Path endpoint tidak tersedia |
+| `NARA-4020` | `405 Method Not Allowed` | `HTTP method is not allowed for this endpoint.` | Method HTTP tidak didukung pada endpoint ini |
+| `NARA-4021` | `400 Bad Request` | `Invalid request format or missing required header.` | Body JSON rusak, tipe argumen salah, atau header/param wajib kosong |
+| `NARA-4022` | `400 Bad Request` | `Invalid date or period format. Use YYYY-MM-DD or YYYY-MM.` | Format parameter `startDate`, `endDate`, `month`, atau `period` tidak valid |
+| `NARA-4023` | `400 Bad Request` | `Uploaded audio file exceeds the maximum limit of 5MB.` | Ukuran file audio melebihi batas maksimal 5MB |
 | `NARA-5000` | `500 Internal Server Error` | `An internal system error occurred. Please try again later.` | Catat `traceId` untuk investigasi server |
 | `NARA-5001` | `503 Service Unavailable` | `Feature is currently unavailable.` | Endpoint prototype compat di luar MVP produksi |
 
@@ -250,7 +255,7 @@ Subjek rate limit dihitung berdasarkan `userId` (jika sudah terautentikasi) atau
 | `POST` | `/api/v1/assistant/topup-bill/execute` | Bearer + `Idempotency-Key` | Eksekusi top-up e-wallet atomik (`intentId`, `inquiryToken`, `optionId`, `sourceAccountId`, `amount`, `pin`) (15 req/m) |
 
 **Daftar `payload.kind` pada `AssistantChatResponse`:**
-`transfer`, `disambiguation`, `not_found`, `insufficient_balance`, `topup_bill`, `topup_bill_multi`, `mutation_query`, `spending_anomaly`, `quest_progress` (atau `null` untuk jawaban chat informasional).
+`TRANSFER_INTENT`, `DISAMBIGUATION`, `NOT_FOUND`, `INSUFFICIENT_BALANCE`, `TOPUP_BILL_INTENT`, `TOPUP_BILL_MULTI`, `MUTATION_QUERY`, `SPENDING_ANOMALY`, `QUEST_PROGRESS` (atau `null` untuk jawaban chat informasional).
 
 ---
 
