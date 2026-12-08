@@ -31,6 +31,7 @@ public enum ErrorCodeEnum {
     INVALID_REQUEST_FORMAT("NARA-4021", "Invalid request format or missing required header.", HttpStatus.BAD_REQUEST),
     INVALID_DATE_FORMAT("NARA-4022", "Invalid date or period format. Use YYYY-MM-DD or YYYY-MM.", HttpStatus.BAD_REQUEST),
     MAX_UPLOAD_SIZE_EXCEEDED("NARA-4023", "Uploaded audio file exceeds the maximum limit of 5MB.", HttpStatus.BAD_REQUEST),
+    DUPLICATE_CODE("NARA-4024", "Code or alias is already in use.", HttpStatus.CONFLICT),
 
     //Internal Server Error
     UNKNOWN_ERROR("NARA-5000", "An internal system error occurred. Please try again later.", HttpStatus.INTERNAL_SERVER_ERROR),
