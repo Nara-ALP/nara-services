@@ -62,17 +62,7 @@ CREATE TABLE QUEST_TEMPLATES (
     reward_badge_code      VARCHAR2(32),
     reward_voucher_title   VARCHAR2(120 CHAR)        NOT NULL,
     reward_merchant_scope  VARCHAR2(120 CHAR),
-    reward_discou
-        CONSTRAINT chk_qtpl_discount CHECK (reward_discount_amount >= 0),
-    CONSTRAINT chk_qtpl_duration CHECK (duration_days BETWEEN 1 AND 365),
-    CONSTRAINT chk_qtpl_active CHECK (is_active IN (0, 1))
-);
-
--- Existing tables: additive columns only
-ALTER TABLE BANKS ADD (created_at TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL);
-
-ALTER TABLE USER_QUESTS ADD (template_id VARCHAR2(36));
-nt_amount NUMBER(18,2)              NOT NULL,
+    reward_discount_amount NUMBER(18,2)              NOT NULL,
     duration_days          NUMBER(4)    DEFAULT 7    NOT NULL,
     is_active              NUMBER(1)    DEFAULT 1    NOT NULL,
     published_at           TIMESTAMP WITH TIME ZONE,
@@ -88,6 +78,16 @@ nt_amount NUMBER(18,2)              NOT NULL,
         (quest_type = 'SPEND_CAP' AND target_limit IS NOT NULL AND target_limit > 0 AND target_count IS NULL)
         OR (quest_type = 'ACTION_COUNT' AND target_count IS NOT NULL AND target_count > 0 AND target_limit IS NULL)
     ),
+    CONSTRAINT chk_qtpl_discount CHECK (reward_discount_amount >= 0),
+    CONSTRAINT chk_qtpl_duration CHECK (duration_days BETWEEN 1 AND 365),
+    CONSTRAINT chk_qtpl_active CHECK (is_active IN (0, 1))
+);
+
+-- Existing tables: additive columns only
+ALTER TABLE BANKS ADD (created_at TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL);
+
+ALTER TABLE USER_QUESTS ADD (template_id VARCHAR2(36));
+
 -- Backfill masters from data that already exists (no-op on a fresh database)
 INSERT INTO EWALLET_PROVIDERS (provider_code, provider_name, aliases_csv)
 SELECT provider_code, MAX(provider_name), LOWER(provider_code)
