@@ -25,6 +25,10 @@ public class UserQuest {
     @Column(name = "user_id", nullable = false, length = 36)
     private String userId;
 
+    /** Source QUEST_TEMPLATES.id when published by an admin; null for legacy / seeded quests. */
+    @Column(name = "template_id", length = 36)
+    private String templateId;
+
     @Column(name = "quest_type", nullable = false, length = 16)
     private String questType;
 
