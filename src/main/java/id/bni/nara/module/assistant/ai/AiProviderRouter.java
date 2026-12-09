@@ -58,6 +58,24 @@ public class AiProviderRouter {
         };
     }
 
+    /**
+     * Local-model analysis for messages Tier-0 already matched. Present only when the provider is
+     * {@code onnx-local}, the model is loaded, and the routing mode is not OFF. Cloud providers are never
+     * called here, to avoid paying for a request on every message.
+     */
+    public Optional<OnnxLocalNluProvider.Analysis> onnxAnalysisForRouting(String message) {
+        if (onnxLocal == null || !onnxLocal.isEnabled()
+                || props.provider() == null || !"onnx-local".equalsIgnoreCase(props.provider().trim())
+                || onnxLocal.routingMode() == NluRoutingMode.OFF) {
+            return Optional.empty();
+        }
+        return Optional.of(onnxLocal.analyze(message));
+    }
+
+    public NluRoutingMode onnxRoutingMode() {
+        return onnxLocal == null ? NluRoutingMode.OFF : onnxLocal.routingMode();
+    }
+
     public VoiceSttProvider activeSttProvider() {
         String p = (props.stt() != null && props.stt().provider() != null && !props.stt().provider().isBlank())
                 ? props.stt().provider().trim().toLowerCase()

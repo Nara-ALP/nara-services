@@ -11,22 +11,70 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Component
 public class PiiRedactionLoggingFilter extends OncePerRequestFilter {
 
     private static final Logger log = LoggerFactory.getLogger(PiiRedactionLoggingFilter.class);
+    private static final String MASK = "******";
+
+    /** JSON field with a quoted or bare value: {"pin":"123456"}, {"PIN" : 123456}. */
     private static final Pattern SENSITIVE_JSON_PATTERN = Pattern.compile(
-            "\"(pin|password|refreshToken|biometricToken|authorization)\"\\s*:\\s*\"[^\"]*\"",
+            "\"(pin|password|refreshToken|biometricToken|authorization)\"\\s*:\\s*(?:\"([^\"]*)\"|([^,}\\s]+))",
             Pattern.CASE_INSENSITIVE
     );
 
+    /** PIN/password typed in a chat message: "pin saya 123456", "Password: 654321". */
+    private static final Pattern FREE_TEXT_SECRET = Pattern.compile(
+            "\\b(pin|password|kata sandi|sandi)\\b(\\s*[:=]?\\s*(?:saya|aku|ku|nya|ku:)?\\s*[:=]?\\s*)(\\d{4,8})(?!\\d)",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+
+    /** Account numbers, NIK, phone numbers: any run of 10+ digits. Amounts like 1500000 stay readable. */
+    private static final Pattern LONG_DIGIT_RUN = Pattern.compile("(?<!\\d)\\d{10,}(?!\\d)");
+
+    /**
+     * Masks secrets and personal identifiers before a message or payload is logged or stored
+     * (ASSISTANT_INTENT_LOGS.message_redacted). Only for logging: NLU always sees the original text.
+     */
     public static String redact(String raw) {
         if (raw == null || raw.isBlank()) {
             return raw;
         }
-        return SENSITIVE_JSON_PATTERN.matcher(raw).replaceAll("\"$1\":\"[REDACTED]\"");
+        String out = maskJsonFields(raw);
+        out = FREE_TEXT_SECRET.matcher(out).replaceAll(m ->
+                Matcher.quoteReplacement(m.group(1) + m.group(2) + MASK));
+        out = LONG_DIGIT_RUN.matcher(out).replaceAll(m -> {
+            String digits = m.group();
+            return MASK + digits.substring(digits.length() - 3);
+        });
+        return out;
+    }
+
+    private static String maskJsonFields(String raw) {
+        Matcher m = SENSITIVE_JSON_PATTERN.matcher(raw);
+        StringBuilder sb = new StringBuilder();
+        while (m.find()) {
+            String key = m.group(1);
+            String value = m.group(2) != null ? m.group(2) : m.group(3);
+            String masked;
+            if (key.equalsIgnoreCase("pin") || key.equalsIgnoreCase("password")) {
+                masked = MASK;
+            } else if (value.regionMatches(true, 0, "Bearer ", 0, 7)) {
+                masked = value.substring(0, 7) + keepLastFour(value.substring(7));
+            } else {
+                masked = keepLastFour(value);
+            }
+            m.appendReplacement(sb, Matcher.quoteReplacement("\"" + key + "\":\"" + masked + "\""));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    private static String keepLastFour(String token) {
+        return token.length() <= 4 ? MASK : MASK + token.substring(token.length() - 4);
     }
 
     @Override
