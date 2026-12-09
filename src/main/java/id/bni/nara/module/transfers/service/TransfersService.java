@@ -1,300 +1,96 @@
 package id.bni.nara.module.transfers.service;
 
-import id.bni.nara.common.constants.ErrorCodeEnum;
-import id.bni.nara.common.exception.error.BusinessException;
+import id.bni.nara.common.constants.CurrencyCodeEnum;
 import id.bni.nara.common.util.AccountMaskingUtil;
 import id.bni.nara.common.util.CryptoHashUtil;
 import id.bni.nara.common.util.WibTimeUtil;
+import id.bni.nara.module.accounts.model.constants.AccountStatusEnum;
 import id.bni.nara.module.accounts.model.entity.Account;
 import id.bni.nara.module.accounts.repository.AccountRepository;
 import id.bni.nara.module.auth.service.PinVerificationService;
 import id.bni.nara.module.gamification.service.QuestSyncService;
-import id.bni.nara.module.transfers.model.dto.request.SaveRecipientRequest;
+import id.bni.nara.module.transfers.mapper.TransferMapper;
+import id.bni.nara.module.transfers.model.constants.LedgerCategoryCodeEnum;
+import id.bni.nara.module.transfers.model.constants.TransferDraftStateEnum;
+import id.bni.nara.module.transfers.model.constants.TransferErrorDetailKeyEnum;
+import id.bni.nara.module.transfers.model.constants.TransferErrorEnum;
+import id.bni.nara.module.transfers.model.constants.TransferFlagEnum;
+import id.bni.nara.module.transfers.model.constants.TransferIdPrefixEnum;
+import id.bni.nara.module.transfers.model.constants.TransferMethodCodeEnum;
+import id.bni.nara.module.transfers.model.constants.TransferPolicyEnum;
+import id.bni.nara.module.transfers.model.constants.TransferPurposeEnum;
+import id.bni.nara.module.transfers.model.constants.TransferStatusEnum;
+import id.bni.nara.module.transfers.model.dto.internal.ResolvedTransferDestination;
 import id.bni.nara.module.transfers.model.dto.request.TransferExecuteRequest;
 import id.bni.nara.module.transfers.model.dto.request.TransferInquiryRequest;
 import id.bni.nara.module.transfers.model.dto.response.BankItemDto;
-import id.bni.nara.module.transfers.model.dto.response.InquiryRecipientDto;
-import id.bni.nara.module.transfers.model.dto.response.ReceiptRecipientDto;
-import id.bni.nara.module.transfers.model.dto.response.ReceiptSourceAccountDto;
-import id.bni.nara.module.transfers.model.dto.response.RecipientItemDto;
-import id.bni.nara.module.transfers.model.dto.response.RecipientsListDataDto;
-import id.bni.nara.module.transfers.model.dto.response.SaveRecipientDataDto;
 import id.bni.nara.module.transfers.model.dto.response.TransferInquiryDataDto;
 import id.bni.nara.module.transfers.model.dto.response.TransferMethodOptionDto;
-import id.bni.nara.module.transfers.model.dto.response.TransferPurposeOptionDto;
 import id.bni.nara.module.transfers.model.dto.response.TransferReceiptDataDto;
-import org.springframework.dao.DuplicateKeyException;
-import org.springframework.jdbc.core.JdbcTemplate;
+import id.bni.nara.module.transfers.model.entity.Bank;
+import id.bni.nara.module.transfers.model.entity.Transfer;
+import id.bni.nara.module.transfers.model.entity.TransferDraft;
+import id.bni.nara.module.transfers.model.entity.TransferMethod;
+import id.bni.nara.module.transfers.repository.BankRepository;
+import id.bni.nara.module.transfers.repository.TransferDraftRepository;
+import id.bni.nara.module.transfers.repository.TransferMethodRepository;
+import id.bni.nara.module.transfers.repository.TransferRepository;
+import id.bni.nara.module.transfers.repository.projection.TransferDraftStateProjection;
+import id.bni.nara.module.transfers.repository.projection.TransferReceiptProjection;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.sql.Timestamp;
 import java.time.OffsetDateTime;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
+@Slf4j
 @Service
+@RequiredArgsConstructor
 public class TransfersService {
 
-    public static final int MAX_SAVED_RECIPIENTS = 250;
-    private static final int DRAFT_TTL_MINUTES = 5;
-
-    private final JdbcTemplate jdbcTemplate;
+    private final BankRepository bankRepository;
+    private final TransferMethodRepository transferMethodRepository;
+    private final TransferDraftRepository transferDraftRepository;
+    private final TransferRepository transferRepository;
     private final AccountRepository accountRepository;
     private final PinVerificationService pinVerificationService;
     private final QuestSyncService questSyncService;
-
-    public TransfersService(
-            JdbcTemplate jdbcTemplate,
-            AccountRepository accountRepository,
-            PinVerificationService pinVerificationService,
-            QuestSyncService questSyncService
-    ) {
-        this.jdbcTemplate = jdbcTemplate;
-        this.accountRepository = accountRepository;
-        this.pinVerificationService = pinVerificationService;
-        this.questSyncService = questSyncService;
-    }
+    private final TransferRecipientService transferRecipientService;
+    private final TransferLedgerService transferLedgerService;
+    private final TransferMapper transferMapper;
 
     @Transactional(readOnly = true)
-    public List<BankItemDto> getBanks() {
-        return jdbcTemplate.query(
-                """
-                SELECT bank_code, bank_name, short_name, supports_bi_fast
-                FROM BANKS
-                WHERE is_active = 1
-                ORDER BY is_home_bank DESC, bank_name ASC
-                """,
-                (rs, rowNum) -> new BankItemDto(
-                        rs.getString("bank_code"),
-                        rs.getString("bank_name"),
-                        rs.getString("short_name"),
-                        rs.getInt("supports_bi_fast") == 1
-                )
-        );
-    }
-
-    @Transactional(readOnly = true)
-    public RecipientsListDataDto getRecipients(String userId, String tab, String query) {
-        Integer savedCountObj = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM RECIPIENTS WHERE user_id = ? AND is_saved = 1 AND deleted_at IS NULL",
-                Integer.class,
-                userId
-        );
-        int savedCount = savedCountObj != null ? savedCountObj : 0;
-
-        String q = query == null ? "" : query.trim().toLowerCase();
-        boolean savedOnly = "saved".equalsIgnoreCase(tab);
-
-        StringBuilder sql = new StringBuilder("""
-                SELECT r.id, r.alias_name, r.account_holder_name, r.bank_code, b.short_name AS bank_name,
-                       r.account_number, r.is_saved, r.is_favorite, r.last_transferred_at
-                FROM RECIPIENTS r
-                JOIN BANKS b ON b.bank_code = r.bank_code
-                WHERE r.user_id = ? AND r.deleted_at IS NULL
-                """);
-        List<Object> params = new ArrayList<>();
-        params.add(userId);
-
-        if (savedOnly) {
-            sql.append(" AND r.is_saved = 1 ");
-        }
-        if (!q.isEmpty()) {
-            sql.append("""
-                     AND (LOWER(COALESCE(r.alias_name, '')) LIKE ?
-                          OR LOWER(r.account_holder_name) LIKE ?
-                          OR r.account_number LIKE ?
-                          OR LOWER(b.short_name) LIKE ?)
-                    """);
-            String like = "%" + q + "%";
-            params.add(like);
-            params.add(like);
-            params.add(like);
-            params.add(like);
-        }
-        sql.append(savedOnly
-                ? " ORDER BY r.is_favorite DESC, LOWER(COALESCE(r.alias_name, r.account_holder_name)) ASC"
-                : " ORDER BY r.last_transferred_at DESC NULLS LAST, r.created_at DESC");
-
-        List<RecipientItemDto> items = jdbcTemplate.query(
-                sql.toString(),
-                (rs, rowNum) -> {
-                    String holder = rs.getString("account_holder_name");
-                    String alias = rs.getString("alias_name");
-                    OffsetDateTime lastAt = rs.getObject("last_transferred_at", OffsetDateTime.class);
-                    return new RecipientItemDto(
-                            rs.getString("id"),
-                            alias != null ? alias : holder,
-                            holder,
-                            AccountMaskingUtil.extractInitials(holder),
-                            rs.getString("bank_code"),
-                            rs.getString("bank_name"),
-                            rs.getString("account_number"),
-                            rs.getInt("is_saved") == 1,
-                            rs.getInt("is_favorite") == 1,
-                            WibTimeUtil.toIsoWib(lastAt)
-                    );
-                },
-                params.toArray()
-        );
-
-        return new RecipientsListDataDto(MAX_SAVED_RECIPIENTS, savedCount, items);
+    public List<BankItemDto> getSupportedBanks() {
+        return bankRepository
+                .findByIsActiveOrderByIsHomeBankDescBankNameAsc(TransferFlagEnum.ACTIVE.getValue())
+                .stream()
+                .map(transferMapper::toBankItemDto)
+                .toList();
     }
 
     @Transactional
-    public SaveRecipientDataDto saveRecipient(String userId, SaveRecipientRequest request) {
-        String alias = request.aliasName().trim();
-        String bankCode = request.bankCode().trim();
-        String accNum = request.accountNumber().trim();
+    public TransferInquiryDataDto inquiryTransfer(String userId, TransferInquiryRequest inquiryRequest) {
+        ResolvedTransferDestination destination = transferRecipientService
+                .resolveInquiryDestination(userId, inquiryRequest);
 
-        List<Map<String, Object>> banks = jdbcTemplate.queryForList(
-                "SELECT short_name FROM BANKS WHERE bank_code = ? AND is_active = 1",
-                bankCode
+        return createTransferDraftInternal(
+                userId,
+                null,
+                destination.recipientId(),
+                null,
+                destination.bankCode(),
+                destination.accountNumber(),
+                destination.holderName(),
+                inquiryRequest.transferMethod(),
+                null,
+                destination.proxyInternalMatch()
         );
-        if (banks.isEmpty()) {
-            throw new BusinessException(ErrorCodeEnum.VALIDATION_ERROR, "Bank tujuan tidak valid.");
-        }
-        String bankShortName = String.valueOf(banks.getFirst().get("SHORT_NAME"));
-
-        List<Map<String, Object>> existing = jdbcTemplate.queryForList(
-                """
-                SELECT id, is_saved FROM RECIPIENTS
-                WHERE user_id = ? AND bank_code = ? AND account_number = ? AND deleted_at IS NULL
-                """,
-                userId, bankCode, accNum
-        );
-        if (!existing.isEmpty()) {
-            String existingId = String.valueOf(existing.getFirst().get("ID"));
-            jdbcTemplate.update(
-                    "UPDATE RECIPIENTS SET alias_name = ?, is_saved = 1, updated_at = ? WHERE id = ?",
-                    alias, Timestamp.from(WibTimeUtil.nowWib().toInstant()), existingId
-            );
-            return new SaveRecipientDataDto(existingId, alias, bankCode, bankShortName, accNum, true);
-        }
-
-        Integer savedCountObj = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM RECIPIENTS WHERE user_id = ? AND is_saved = 1 AND deleted_at IS NULL",
-                Integer.class,
-                userId
-        );
-        if (savedCountObj != null && savedCountObj >= MAX_SAVED_RECIPIENTS) {
-            throw new BusinessException(ErrorCodeEnum.VALIDATION_ERROR,
-                    "Batas maksimal 250 penerima tersimpan telah tercapai.");
-        }
-
-        String id = "rcp_" + CryptoHashUtil.newUuid().substring(0, 8);
-        String holderName = resolveDirectoryHolderName(userId, bankCode, accNum, alias.toUpperCase());
-        jdbcTemplate.update(
-                """
-                INSERT INTO RECIPIENTS (id, user_id, bank_code, account_number, account_holder_name, alias_name, is_saved, is_favorite)
-                VALUES (?, ?, ?, ?, ?, ?, 1, 0)
-                """,
-                id, userId, bankCode, accNum, holderName, alias
-        );
-
-        return new SaveRecipientDataDto(id, alias, bankCode, bankShortName, accNum, true);
-    }
-
-    @Transactional
-    public void deleteRecipient(String userId, String recipientId) {
-        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT id, user_id FROM RECIPIENTS WHERE id = ? AND deleted_at IS NULL",
-                recipientId
-        );
-        if (rows.isEmpty()) {
-            throw new BusinessException(ErrorCodeEnum.RECIPIENT_NOT_FOUND, "Penerima tidak ditemukan.");
-        }
-        String ownerId = String.valueOf(rows.getFirst().get("USER_ID"));
-        if (!ownerId.equals(userId)) {
-            throw new BusinessException(ErrorCodeEnum.FORBIDDEN, "Kamu tidak berhak menghapus penerima ini.");
-        }
-        jdbcTemplate.update(
-                "UPDATE RECIPIENTS SET deleted_at = ?, updated_at = ? WHERE id = ?",
-                Timestamp.from(WibTimeUtil.nowWib().toInstant()),
-                Timestamp.from(WibTimeUtil.nowWib().toInstant()),
-                recipientId
-        );
-    }
-
-    @Transactional
-    public TransferInquiryDataDto inquiryTransfer(String userId, TransferInquiryRequest request) {
-        String type = request.type().trim().toUpperCase();
-        String bankCode;
-        String accountNumber;
-        String holderName;
-        String recipientId = null;
-
-        if ("PROXY".equals(type)) {
-            if (request.proxyValue() == null || request.proxyValue().isBlank()) {
-                throw new BusinessException(ErrorCodeEnum.VALIDATION_ERROR, "Nomor HP atau email proxy BI-Fast wajib diisi.");
-            }
-            String proxy = request.proxyValue().trim();
-            List<Map<String, Object>> userMatches = jdbcTemplate.queryForList(
-                    """
-                    SELECT u.full_name, a.account_number, b.bank_code
-                    FROM USERS u
-                    JOIN ACCOUNTS a ON a.user_id = u.id AND a.status = 'ACTIVE'
-                    JOIN BANKS b ON b.is_home_bank = 1 AND b.is_active = 1
-                    WHERE LOWER(u.email) = LOWER(?) AND u.status = 'ACTIVE'
-                    ORDER BY a.is_primary DESC, a.created_at ASC
-                    FETCH FIRST 1 ROWS ONLY
-                    """,
-                    proxy
-            );
-            if (!userMatches.isEmpty()) {
-                Map<String, Object> m = userMatches.getFirst();
-                bankCode = String.valueOf(m.get("BANK_CODE"));
-                accountNumber = String.valueOf(m.get("ACCOUNT_NUMBER"));
-                holderName = String.valueOf(m.get("FULL_NAME")).toUpperCase();
-            } else {
-                List<Map<String, Object>> rcpMatches = jdbcTemplate.queryForList(
-                        """
-                        SELECT r.id, r.bank_code, r.account_number, r.account_holder_name
-                        FROM RECIPIENTS r
-                        WHERE r.user_id = ? AND r.deleted_at IS NULL
-                          AND (r.account_number = ? OR LOWER(COALESCE(r.alias_name, '')) = LOWER(?))
-                        ORDER BY r.is_saved DESC, r.last_transferred_at DESC NULLS LAST
-                        FETCH FIRST 1 ROWS ONLY
-                        """,
-                        userId, proxy, proxy
-                );
-                if (rcpMatches.isEmpty()) {
-                    throw new BusinessException(ErrorCodeEnum.RECIPIENT_NOT_FOUND, "Proxy BI-Fast tidak ditemukan atau belum terdaftar.");
-                }
-                Map<String, Object> m = rcpMatches.getFirst();
-                recipientId = String.valueOf(m.get("ID"));
-                bankCode = String.valueOf(m.get("BANK_CODE"));
-                accountNumber = String.valueOf(m.get("ACCOUNT_NUMBER"));
-                holderName = String.valueOf(m.get("ACCOUNT_HOLDER_NAME"));
-            }
-        } else {
-            if (request.bankCode() == null || request.bankCode().isBlank()
-                    || request.accountNumber() == null || request.accountNumber().isBlank()) {
-                throw new BusinessException(ErrorCodeEnum.VALIDATION_ERROR, "Bank tujuan dan nomor rekening wajib diisi.");
-            }
-            bankCode = request.bankCode().trim();
-            accountNumber = request.accountNumber().trim();
-            if ("0000000000".equals(accountNumber)) {
-                throw new BusinessException(ErrorCodeEnum.RECIPIENT_NOT_FOUND, "Nomor rekening tujuan tidak ditemukan.");
-            }
-            List<Map<String, Object>> rcpRows = jdbcTemplate.queryForList(
-                    """
-                    SELECT id, account_holder_name FROM RECIPIENTS
-                    WHERE user_id = ? AND bank_code = ? AND account_number = ? AND deleted_at IS NULL
-                    """,
-                    userId, bankCode, accountNumber
-            );
-            if (!rcpRows.isEmpty()) {
-                recipientId = String.valueOf(rcpRows.getFirst().get("ID"));
-                holderName = String.valueOf(rcpRows.getFirst().get("ACCOUNT_HOLDER_NAME"));
-            } else {
-                holderName = resolveDirectoryHolderName(userId, bankCode, accountNumber, null);
-            }
-        }
-
-        return createTransferDraft(userId, null, recipientId, null, bankCode, accountNumber, holderName, request.transferMethod(), null);
     }
 
     @Transactional
@@ -307,74 +103,69 @@ public class TransfersService {
             String accountNumber,
             String holderName,
             String preferredMethod,
-            Long amount
+            BigDecimal amount
     ) {
-        List<Map<String, Object>> bankRows = jdbcTemplate.queryForList(
-                "SELECT short_name, is_home_bank, supports_bi_fast, supports_online FROM BANKS WHERE bank_code = ? AND is_active = 1",
-                bankCode
+        return createTransferDraftInternal(
+                userId, intentId, recipientId, sourceAccountId, bankCode,
+                accountNumber, holderName, preferredMethod, amount, false
         );
-        if (bankRows.isEmpty()) {
-            throw new BusinessException(ErrorCodeEnum.RECIPIENT_NOT_FOUND, "Bank tujuan tidak ditemukan.");
-        }
-        Map<String, Object> bank = bankRows.getFirst();
-        String bankShortName = String.valueOf(bank.get("SHORT_NAME"));
-        boolean isHomeBank = ((Number) bank.get("IS_HOME_BANK")).intValue() == 1;
+    }
 
+    private TransferInquiryDataDto createTransferDraftInternal(
+            String userId,
+            String intentId,
+            String recipientId,
+            String sourceAccountId,
+            String bankCode,
+            String accountNumber,
+            String holderName,
+            String preferredMethod,
+            BigDecimal amount,
+            boolean maskDisplayAccountNumber
+    ) {
+        Bank destinationBank = bankRepository
+                .findByBankCodeAndIsActive(bankCode, TransferFlagEnum.ACTIVE.getValue())
+                .orElseThrow(TransferErrorEnum.DESTINATION_BANK_NOT_FOUND::toException);
+
+        boolean isHomeBank = destinationBank.isHomeBankFlag();
         List<TransferMethodOptionDto> availableMethods = buildAvailableMethods(isHomeBank);
-        String resolvedMethod = (preferredMethod != null && !preferredMethod.isBlank())
-                ? preferredMethod.trim().toUpperCase()
-                : (isHomeBank ? "INTERNAL" : "BI_FAST");
-        if (!isHomeBank && "INTERNAL".equals(resolvedMethod)) {
-            resolvedMethod = "BI_FAST";
-        }
-        long feeAmount = resolveMethodFee(resolvedMethod);
+        String resolvedMethod = resolveInquiryMethodCode(preferredMethod, isHomeBank);
+        BigDecimal feeAmount = resolveMethodFee(resolvedMethod);
 
-        String inquiryToken = "inq_tok_" + CryptoHashUtil.randomTokenHex(12);
-        String draftId = "drf_" + CryptoHashUtil.newUuid().substring(0, 12);
+        String inquiryToken = TransferIdPrefixEnum.INQUIRY_TOKEN.getPrefix() + CryptoHashUtil.randomTokenHex(12);
         OffsetDateTime now = WibTimeUtil.nowWib();
-        OffsetDateTime expiresAt = now.plusMinutes(DRAFT_TTL_MINUTES);
+        OffsetDateTime expiresAt = now.plusMinutes(TransferPolicyEnum.DRAFT_TTL_MINUTES.getValue());
 
-        jdbcTemplate.update(
-                """
-                INSERT INTO TRANSFER_DRAFTS (
-                    id, token_hash, user_id, intent_id, recipient_id, source_account_id,
-                    dest_bank_code, method_code, dest_account_number, dest_account_holder_name,
-                    switch_inquiry_ref, amount, fee_amount, expires_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                draftId,
-                CryptoHashUtil.sha256Hex(inquiryToken),
-                userId,
-                intentId,
-                recipientId,
-                sourceAccountId,
-                bankCode,
-                resolvedMethod,
-                accountNumber,
-                holderName,
-                "INQ-" + WibTimeUtil.refPrefixNow(),
-                amount,
-                feeAmount,
-                Timestamp.from(expiresAt.toInstant())
-        );
+        TransferDraft draft = TransferDraft.builder()
+                .id(TransferIdPrefixEnum.DRAFT.getPrefix() + CryptoHashUtil.newUuid().substring(0, 12))
+                .tokenHash(CryptoHashUtil.sha256Hex(inquiryToken))
+                .userId(userId)
+                .intentId(intentId)
+                .recipientId(recipientId)
+                .sourceAccountId(sourceAccountId)
+                .destBankCode(bankCode)
+                .methodCode(resolvedMethod)
+                .destAccountNumber(accountNumber)
+                .destAccountHolderName(holderName)
+                .switchInquiryRef(TransferIdPrefixEnum.INQUIRY_REF.getPrefix() + WibTimeUtil.refPrefixNow())
+                .amount(amount)
+                .feeAmount(feeAmount)
+                .expiresAt(expiresAt)
+                .createdAt(now)
+                .build();
+        transferDraftRepository.save(draft);
 
-        return new TransferInquiryDataDto(
+        String displayAccountNumber = maskDisplayAccountNumber
+                ? AccountMaskingUtil.maskAccountNumber(accountNumber)
+                : accountNumber;
+
+        return transferMapper.toTransferInquiryDataDto(
                 inquiryToken,
-                WibTimeUtil.toIsoWib(expiresAt),
-                new InquiryRecipientDto(
-                        holderName,
-                        bankCode,
-                        bankShortName,
-                        accountNumber,
-                        AccountMaskingUtil.extractInitials(holderName)
-                ),
-                availableMethods,
-                List.of(
-                        new TransferPurposeOptionDto("OTHERS", "Lainnya"),
-                        new TransferPurposeOptionDto("TRANSFER_OF_WEALTH", "Pemindahan Dana"),
-                        new TransferPurposeOptionDto("PURCHASE", "Pembelian Barang/Jasa")
-                )
+                expiresAt,
+                holderName,
+                destinationBank,
+                displayAccountNumber,
+                availableMethods
         );
     }
 
@@ -382,322 +173,127 @@ public class TransfersService {
     public TransferReceiptDataDto executeTransfer(
             String userId,
             String idempotencyKey,
-            TransferExecuteRequest request,
+            TransferExecuteRequest executeRequest,
             String sessionId,
-            String ipAddress
+            String clientIpAddress
     ) {
-        if (idempotencyKey == null || idempotencyKey.isBlank()) {
-            throw new BusinessException(ErrorCodeEnum.VALIDATION_ERROR, "Header Idempotency-Key wajib disertakan.");
-        }
-        String idemKey = idempotencyKey.trim();
+        String normalizedIdempotencyKey = requireNonBlankIdempotencyKey(idempotencyKey);
 
-        // 1. Idempotency check before PIN/debit
-        List<Map<String, Object>> existingTx = jdbcTemplate.queryForList(
-                """
-                SELECT t.id, t.ref_id, t.amount, t.fee_amount, t.total_amount, t.created_at,
-                       td.dest_account_holder_name, td.dest_account_number, b.short_name AS bank_name,
-                       a.product_name, a.account_number AS src_acc_num, a.effective_balance
-                FROM TRANSFERS t
-                JOIN TRANSFER_DRAFTS td ON td.id = t.draft_id
-                JOIN BANKS b ON b.bank_code = td.dest_bank_code
-                JOIN ACCOUNTS a ON a.id = t.source_account_id
-                WHERE t.user_id = ? AND t.idempotency_key = ?
-                """,
-                userId, idemKey
+        Optional<TransferReceiptDataDto> idempotentReplay = findIdempotentReplay(
+                userId,
+                normalizedIdempotencyKey,
+                executeRequest.amount()
         );
-        if (!existingTx.isEmpty()) {
-            Map<String, Object> prev = existingTx.getFirst();
-            long prevAmt = ((Number) prev.get("AMOUNT")).longValue();
-            if (prevAmt != request.amount()) {
-                throw new BusinessException(ErrorCodeEnum.DUPLICATE_TRANSACTION,
-                        "Idempotency-Key sudah digunakan untuk nominal transaksi berbeda.",
-                        Map.of("refId", String.valueOf(prev.get("REF_ID"))));
-            }
-            OffsetDateTime ts = toWibOffset(prev.get("CREATED_AT"));
-            return new TransferReceiptDataDto(
-                    String.valueOf(prev.get("REF_ID")),
-                    "SUCCESS",
-                    WibTimeUtil.toIsoWib(ts),
-                    WibTimeUtil.formatReceiptTimestamp(ts),
-                    prevAmt,
-                    ((Number) prev.get("FEE_AMOUNT")).longValue(),
-                    ((Number) prev.get("TOTAL_AMOUNT")).longValue(),
-                    new ReceiptRecipientDto(
-                            String.valueOf(prev.get("DEST_ACCOUNT_HOLDER_NAME")),
-                            String.valueOf(prev.get("BANK_NAME")),
-                            String.valueOf(prev.get("DEST_ACCOUNT_NUMBER")),
-                            true
-                    ),
-                    new ReceiptSourceAccountDto(
-                            String.valueOf(prev.get("PRODUCT_NAME")),
-                            AccountMaskingUtil.maskAccountNumber(String.valueOf(prev.get("SRC_ACC_NUM"))),
-                            ((Number) prev.get("EFFECTIVE_BALANCE")).longValue()
-                    )
-            );
+
+        if (idempotentReplay.isPresent()) {
+            return idempotentReplay.get();
         }
 
-        // 2. Validate draft via v_transfer_draft_state
-        String tokenHash = CryptoHashUtil.sha256Hex(request.inquiryToken().trim());
-        List<Map<String, Object>> draftRows = jdbcTemplate.queryForList(
-                """
-                SELECT d.id, d.user_id, d.recipient_id, d.dest_bank_code, d.dest_account_number,
-                       d.dest_account_holder_name, d.amount, d.draft_state, b.short_name AS bank_name, b.is_home_bank
-                FROM v_transfer_draft_state d
-                JOIN BANKS b ON b.bank_code = d.dest_bank_code
-                WHERE d.token_hash = ?
-                """,
-                tokenHash
+        TransferDraftStateProjection activeDraft = loadAndValidateActiveDraft(
+                userId,
+                executeRequest.inquiryToken(),
+                executeRequest.sourceAccountId().trim(),
+                executeRequest.amount()
         );
-        if (draftRows.isEmpty()) {
-            throw new BusinessException(ErrorCodeEnum.RECIPIENT_NOT_FOUND, "Token inquiry transfer tidak ditemukan.");
-        }
-        Map<String, Object> draft = draftRows.getFirst();
-        if (!userId.equals(String.valueOf(draft.get("USER_ID")))) {
-            throw new BusinessException(ErrorCodeEnum.FORBIDDEN, "Token inquiry bukan milik pengguna ini.");
-        }
 
-        String draftState = String.valueOf(draft.get("DRAFT_STATE"));
-        if ("USED".equals(draftState)) {
-            throw new BusinessException(ErrorCodeEnum.DUPLICATE_TRANSACTION, "Draf transfer ini sudah pernah dieksekusi.");
-        }
-        if (!"ACTIVE".equals(draftState)) {
-            throw new BusinessException(ErrorCodeEnum.VALIDATION_ERROR, "Sesi konfirmasi transfer sudah kedaluwarsa. Ulangi inquiry.");
-        }
-        if (draft.get("AMOUNT") instanceof Number draftAmount && draftAmount.longValue() != request.amount()) {
-            throw new BusinessException(
-                    ErrorCodeEnum.VALIDATION_ERROR,
-                    "Nominal transfer tidak sesuai dengan draf inquiry.",
-                    Map.of("expectedAmount", draftAmount.longValue(), "requestedAmount", request.amount())
-            );
-        }
+        String methodCode = executeRequest.transferMethod().trim().toUpperCase();
+        TransferMethod transferMethod = validateMethodAndLimits(
+                methodCode, activeDraft.isHomeBankFlag(), executeRequest.amount());
+        BigDecimal adminFee = transferMethod.getFeeAmount() != null
+                ? transferMethod.getFeeAmount()
+                : BigDecimal.ZERO;
 
-        String draftId = String.valueOf(draft.get("ID"));
-
-        // 3. HITL PIN verification in REQUIRES_NEW (persists lockout even on rollback)
         OffsetDateTime pinVerifiedAt = pinVerificationService.verifyPinOrThrow(
-                userId, request.pin(), sessionId, draftId, ipAddress, false
+                userId,
+                executeRequest.pin(),
+                sessionId,
+                activeDraft.getId(),
+                clientIpAddress,
+                false
         );
 
-        // 4. Row-level lock on source account (SELECT ... FOR UPDATE)
-        Account sourceAccount = accountRepository.findByIdAndUserIdForUpdate(request.sourceAccountId().trim(), userId)
-                .orElseThrow(() -> {
-                    boolean existsOther = accountRepository.findById(request.sourceAccountId().trim()).isPresent();
-                    if (existsOther) {
-                        return new BusinessException(ErrorCodeEnum.FORBIDDEN, "Rekening sumber bukan milik pengguna ini.");
-                    }
-                    return new BusinessException(ErrorCodeEnum.VALIDATION_ERROR, "Rekening sumber tidak ditemukan.");
-                });
+        Account sourceAccount = lockOwnedSourceAccount(
+                executeRequest.sourceAccountId().trim(), userId);
 
-        // 5. Server-side method & fee calculation + balance check
-        String methodCode = request.transferMethod().trim().toUpperCase();
-        boolean isHomeBank = ((Number) draft.get("IS_HOME_BANK")).intValue() == 1;
-        if ("INTERNAL".equals(methodCode) && !isHomeBank) {
-            throw new BusinessException(ErrorCodeEnum.VALIDATION_ERROR, "Metode INTERNAL hanya berlaku untuk transfer sesama BNI.");
-        }
-        long adminFee = resolveMethodFee(methodCode);
-        long totalAmount = Math.addExact(request.amount(), adminFee);
-        long currentBal = sourceAccount.getEffectiveBalance().longValue();
+        OffsetDateTime executedAt = WibTimeUtil.nowWib();
+        ensureWithinDailyTransferLimit(sourceAccount, executeRequest.amount(), executedAt);
 
-        if (currentBal < totalAmount) {
-            throw new BusinessException(
-                    ErrorCodeEnum.INSUFFICIENT_BALANCE,
-                    "Saldo rekening tidak mencukupi untuk transfer + biaya admin.",
-                    Map.of("requiredAmount", totalAmount, "availableBalance", currentBal)
-            );
-        }
+        BigDecimal totalDebitAmount = executeRequest.amount().add(adminFee);
+        ensureSufficientBalance(sourceAccount.getEffectiveBalance(), totalDebitAmount);
 
-        // 6. Atomic balance deduction & append-only inserts
-        OffsetDateTime now = WibTimeUtil.nowWib();
-        BigDecimal newBalance = sourceAccount.getEffectiveBalance().subtract(BigDecimal.valueOf(totalAmount));
-        sourceAccount.setEffectiveBalance(newBalance);
-        sourceAccount.setUpdatedAt(now);
+        BigDecimal remainingBalance = sourceAccount.getEffectiveBalance().subtract(totalDebitAmount);
+        sourceAccount.setEffectiveBalance(remainingBalance);
+        sourceAccount.setUpdatedAt(executedAt);
         accountRepository.save(sourceAccount);
 
-        String transferId = "txf_" + CryptoHashUtil.newUuid().substring(0, 12);
-        String refId = WibTimeUtil.refPrefixNow() + String.format("%06d", Math.abs(transferId.hashCode()) % 1_000_000);
-        String purposeCode = (request.purposeCode() != null && !request.purposeCode().isBlank())
-                ? request.purposeCode().trim().toUpperCase()
-                : "OTHERS";
-        String note = request.note() != null ? request.note().trim() : "";
-
-        try {
-            jdbcTemplate.update(
-                    """
-                    INSERT INTO TRANSFERS (
-                        id, ref_id, user_id, draft_id, source_account_id, method_code,
-                        amount, fee_amount, currency, purpose_code, category_code, note,
-                        status, switch_ref, idempotency_key, pin_verified_at, created_at, updated_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'IDR', ?, 'OUTGOING_TRANSFER', ?, 'SUCCESS', ?, ?, ?, ?, ?)
-                    """,
-                    transferId,
-                    refId,
-                    userId,
-                    draftId,
-                    sourceAccount.getId(),
-                    methodCode,
-                    request.amount(),
-                    adminFee,
-                    purposeCode,
-                    note.isEmpty() ? null : note,
-                    "SW-" + refId,
-                    idemKey,
-                    Timestamp.from(pinVerifiedAt.toInstant()),
-                    Timestamp.from(now.toInstant()),
-                    Timestamp.from(now.toInstant())
-            );
-        } catch (DuplicateKeyException ex) {
-            throw new BusinessException(ErrorCodeEnum.DUPLICATE_TRANSACTION, "Transaksi duplikat terdeteksi.");
-        }
-
-        jdbcTemplate.update(
-                """
-                INSERT INTO TRANSFER_STATUS_HISTORY (transfer_id, from_status, to_status, detail, changed_by, created_at)
-                VALUES (?, NULL, 'PROCESSING', 'Validasi PIN dan saldo dimulai', 'TRANSFER_ENGINE', ?)
-                """,
-                transferId, Timestamp.from(now.toInstant())
-        );
-        jdbcTemplate.update(
-                """
-                INSERT INTO TRANSFER_STATUS_HISTORY (transfer_id, from_status, to_status, detail, changed_by, created_at)
-                VALUES (?, 'PROCESSING', 'SUCCESS', 'Dana berhasil didebit dan diteruskan', 'TRANSFER_ENGINE', ?)
-                """,
-                transferId, Timestamp.from(now.toInstant())
-        );
-
-        String destBankName = String.valueOf(draft.get("BANK_NAME"));
-        String destHolder = String.valueOf(draft.get("DEST_ACCOUNT_HOLDER_NAME"));
-        String destAccNum = String.valueOf(draft.get("DEST_ACCOUNT_NUMBER"));
-        String merchantLabel = destBankName + " · " + destHolder;
-
-        jdbcTemplate.update(
-                """
-                INSERT INTO ACCOUNT_LEDGER_ENTRIES (
-                    account_id, transfer_id, entry_type, entry_code, category_code,
-                    merchant_name, description, amount, balance_after, status, created_at
-                )
-                VALUES (?, ?, 'DEBIT', 'TRANSFER', 'OUTGOING_TRANSFER', ?, 'Transfer', ?, ?, 'SUCCESS', ?)
-                """,
+        Transfer transfer = persistTransferRecord(
+                userId,
+                activeDraft.getId(),
                 sourceAccount.getId(),
-                transferId,
-                merchantLabel,
-                request.amount(),
-                newBalance.add(BigDecimal.valueOf(adminFee)),
-                Timestamp.from(now.toInstant())
-        );
-
-        if (adminFee > 0) {
-            jdbcTemplate.update(
-                    """
-                    INSERT INTO ACCOUNT_LEDGER_ENTRIES (
-                        account_id, transfer_id, entry_type, entry_code, category_code,
-                        merchant_name, description, amount, balance_after, status, created_at
-                    )
-                    VALUES (?, ?, 'DEBIT', 'FEE', 'FEE', ?, 'Biaya Admin', ?, ?, 'SUCCESS', ?)
-                    """,
-                    sourceAccount.getId(),
-                    transferId,
-                    methodCode + " TRANSFER FEE",
-                    adminFee,
-                    newBalance,
-                    Timestamp.from(now.toInstant())
-            );
-        }
-
-        boolean isSaved = false;
-        String destBankCode = String.valueOf(draft.get("DEST_BANK_CODE"));
-        if (draft.get("RECIPIENT_ID") != null) {
-            String rcpId = String.valueOf(draft.get("RECIPIENT_ID"));
-            jdbcTemplate.update(
-                    "UPDATE RECIPIENTS SET last_transferred_at = ?, updated_at = ? WHERE id = ?",
-                    Timestamp.from(now.toInstant()), Timestamp.from(now.toInstant()), rcpId
-            );
-            Integer savedFlag = jdbcTemplate.queryForObject(
-                    "SELECT is_saved FROM RECIPIENTS WHERE id = ?", Integer.class, rcpId);
-            isSaved = savedFlag != null && savedFlag == 1;
-        } else {
-            List<Map<String, Object>> existingRcp = jdbcTemplate.queryForList(
-                    """
-                    SELECT id, is_saved FROM RECIPIENTS
-                    WHERE user_id = ? AND bank_code = ? AND account_number = ? AND deleted_at IS NULL
-                    """,
-                    userId, destBankCode, destAccNum
-            );
-            if (!existingRcp.isEmpty()) {
-                Map<String, Object> rec = existingRcp.getFirst();
-                jdbcTemplate.update(
-                        "UPDATE RECIPIENTS SET last_transferred_at = ?, updated_at = ? WHERE id = ?",
-                        Timestamp.from(now.toInstant()), Timestamp.from(now.toInstant()), String.valueOf(rec.get("ID"))
-                );
-                isSaved = ((Number) rec.get("IS_SAVED")).intValue() == 1;
-            } else {
-                String newRcpId = "rcp_" + CryptoHashUtil.newUuid().substring(0, 12);
-                String alias = destHolder.length() > 25 ? destHolder.substring(0, 25) : destHolder;
-                Timestamp nowTs = Timestamp.from(now.toInstant());
-                jdbcTemplate.update(
-                        """
-                        INSERT INTO RECIPIENTS (
-                            id, user_id, bank_code, account_number, account_holder_name,
-                            alias_name, is_saved, is_favorite, name_verified_at,
-                            last_transferred_at, created_at, updated_at
-                        )
-                        VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
-                        """,
-                        newRcpId, userId, destBankCode, destAccNum, destHolder,
-                        alias, nowTs, nowTs, nowTs, nowTs
-                );
-            }
-        }
-
-        // 7. Sync Dual-Track Quest progress (0 XP from raw nominal!)
-        questSyncService.syncQuestProgress(userId, "OUTGOING_TRANSFER", request.amount());
-
-        return new TransferReceiptDataDto(
-                refId,
-                "SUCCESS",
-                WibTimeUtil.toIsoWib(now),
-                WibTimeUtil.formatReceiptTimestamp(now),
-                request.amount(),
+                methodCode,
+                executeRequest,
                 adminFee,
-                totalAmount,
-                new ReceiptRecipientDto(destHolder, destBankName, destAccNum, isSaved),
-                new ReceiptSourceAccountDto(
-                        sourceAccount.getProductName(),
-                        AccountMaskingUtil.maskAccountNumber(sourceAccount.getAccountNumber()),
-                        newBalance.longValue()
-                )
+                normalizedIdempotencyKey,
+                pinVerifiedAt,
+                executedAt
+        );
+
+        transferLedgerService.recordStatusHistories(transfer.getId(), executedAt);
+        transferLedgerService.recordTransferLedgerEntries(
+                sourceAccount.getId(),
+                transfer.getId(),
+                methodCode,
+                activeDraft.getBankName(),
+                activeDraft.getDestAccountHolderName(),
+                executeRequest.amount(),
+                adminFee,
+                remainingBalance,
+                executedAt
+        );
+
+        boolean isSavedRecipient = transferRecipientService.recordOrUpdateAfterTransfer(
+                userId,
+                activeDraft.getRecipientId(),
+                activeDraft.getDestBankCode(),
+                activeDraft.getDestAccountNumber(),
+                activeDraft.getDestAccountHolderName(),
+                executedAt
+        );
+
+        questSyncService.syncQuestProgress(
+                userId, LedgerCategoryCodeEnum.OUTGOING_TRANSFER.name(), executeRequest.amount().longValue());
+
+        return transferMapper.toTransferReceiptDataDto(
+                transfer.getRefId(),
+                executedAt,
+                executeRequest.amount(),
+                adminFee,
+                totalDebitAmount,
+                activeDraft.getDestAccountHolderName(),
+                activeDraft.getBankName(),
+                activeDraft.getDestAccountNumber(),
+                isSavedRecipient,
+                sourceAccount,
+                remainingBalance
         );
     }
 
+    @Transactional(readOnly = true)
     public List<TransferMethodOptionDto> buildAvailableMethods(boolean isHomeBank) {
-        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT method_code, method_name, fee_amount FROM TRANSFER_METHODS WHERE is_active = 1 ORDER BY fee_amount ASC"
-        );
-        List<TransferMethodOptionDto> result = new ArrayList<>();
-        for (Map<String, Object> r : rows) {
-            String code = String.valueOf(r.get("METHOD_CODE"));
-            if ("INTERNAL".equals(code) && !isHomeBank) {
-                continue;
-            }
-            result.add(new TransferMethodOptionDto(
-                    code,
-                    String.valueOf(r.get("METHOD_NAME")),
-                    ((Number) r.get("FEE_AMOUNT")).longValue()
-            ));
-        }
-        return result;
+        return transferMethodRepository
+                .findByIsActiveOrderByFeeAmountAsc(TransferFlagEnum.ACTIVE.getValue())
+                .stream()
+                .filter(method -> isHomeBank || !TransferMethodCodeEnum.INTERNAL.name().equals(method.getMethodCode()))
+                .map(transferMapper::toTransferMethodOptionDto)
+                .toList();
     }
 
-    public long resolveMethodFee(String methodCode) {
-        List<BigDecimal> fees = jdbcTemplate.queryForList(
-                "SELECT fee_amount FROM TRANSFER_METHODS WHERE method_code = ? AND is_active = 1",
-                BigDecimal.class,
-                methodCode
-        );
-        if (fees.isEmpty()) {
-            throw new BusinessException(ErrorCodeEnum.VALIDATION_ERROR, "Metode transfer tidak didukung: " + methodCode);
-        }
-        return fees.getFirst().longValue();
+    @Transactional(readOnly = true)
+    public BigDecimal resolveMethodFee(String methodCode) {
+        return transferMethodRepository
+                .findByMethodCodeAndIsActive(methodCode, TransferFlagEnum.ACTIVE.getValue())
+                .map(method -> method.getFeeAmount() != null ? method.getFeeAmount() : BigDecimal.ZERO)
+                .orElseThrow(() -> TransferErrorEnum.UNSUPPORTED_TRANSFER_METHOD.toExceptionWithSuffix(methodCode));
     }
 
     @Transactional(readOnly = true)
@@ -705,52 +301,198 @@ public class TransfersService {
         if (bankCode == null || bankCode.isBlank()) {
             return false;
         }
-        List<Integer> homeFlags = jdbcTemplate.queryForList(
-                "SELECT is_home_bank FROM BANKS WHERE bank_code = ? AND is_active = 1",
-                Integer.class,
-                bankCode.trim()
-        );
-        return !homeFlags.isEmpty() && homeFlags.getFirst() == 1;
+        return bankRepository
+                .findByBankCodeAndIsActive(bankCode.trim(), TransferFlagEnum.ACTIVE.getValue())
+                .map(Bank::isHomeBankFlag)
+                .orElse(false);
     }
 
-    private String resolveDirectoryHolderName(String userId, String bankCode, String accNum, String customFallback) {
-        List<String> existing = jdbcTemplate.queryForList(
-                """
-                SELECT account_holder_name FROM RECIPIENTS
-                WHERE user_id = ? AND bank_code = ? AND account_number = ? AND deleted_at IS NULL
-                """,
-                String.class, userId, bankCode, accNum
-        );
-        if (!existing.isEmpty()) {
-            return existing.getFirst();
+    private String resolveInquiryMethodCode(String preferredMethod, boolean isHomeBank) {
+        if (preferredMethod == null || preferredMethod.isBlank()) {
+            return isHomeBank ? TransferMethodCodeEnum.INTERNAL.name() : TransferMethodCodeEnum.BI_FAST.name();
         }
-        List<String> internalHolder = jdbcTemplate.queryForList(
-                """
-                SELECT u.full_name
-                FROM ACCOUNTS a
-                JOIN USERS u ON u.id = a.user_id
-                JOIN BANKS b ON b.bank_code = ? AND b.is_home_bank = 1 AND b.is_active = 1
-                WHERE a.account_number = ? AND a.status = 'ACTIVE'
-                """,
-                String.class, bankCode, accNum
-        );
-        if (!internalHolder.isEmpty()) {
-            return internalHolder.getFirst().toUpperCase();
+        String normalized = preferredMethod.trim().toUpperCase();
+        if (!isHomeBank && TransferMethodCodeEnum.INTERNAL.name().equals(normalized)) {
+            return TransferMethodCodeEnum.BI_FAST.name();
         }
-        if (customFallback != null && !customFallback.isBlank()) {
-            return customFallback;
-        }
-        List<String> bankShort = jdbcTemplate.queryForList(
-                "SELECT short_name FROM BANKS WHERE bank_code = ? AND is_active = 1",
-                String.class, bankCode
-        );
-        String bankLabel = bankShort.isEmpty() ? "BANK" : bankShort.getFirst().toUpperCase();
-        return "NASABAH " + bankLabel + " " + AccountMaskingUtil.last4Digits(accNum);
+        return normalized;
     }
 
-    private OffsetDateTime toWibOffset(Object val) {
-        if (val instanceof OffsetDateTime odt) return odt.atZoneSameInstant(WibTimeUtil.WIB_ZONE).toOffsetDateTime();
-        if (val instanceof Timestamp ts) return WibTimeUtil.toWib(ts.toInstant());
-        return WibTimeUtil.nowWib();
+    private String requireNonBlankIdempotencyKey(String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            throw TransferErrorEnum.IDEMPOTENCY_KEY_REQUIRED.toException();
+        }
+        return idempotencyKey.trim();
+    }
+
+    private Optional<TransferReceiptDataDto> findIdempotentReplay(
+            String userId,
+            String idempotencyKey,
+            BigDecimal requestedAmount
+    ) {
+        Optional<TransferReceiptProjection> previousOpt = transferRepository
+                .findExecutedReceiptByUserIdAndIdempotencyKey(userId, idempotencyKey);
+        if (previousOpt.isEmpty()) {
+            return Optional.empty();
+        }
+
+        TransferReceiptProjection previous = previousOpt.get();
+        BigDecimal previousAmount = previous.getAmount() != null ? previous.getAmount() : BigDecimal.ZERO;
+        if (previousAmount.compareTo(requestedAmount) != 0) {
+            throw TransferErrorEnum.IDEMPOTENCY_AMOUNT_MISMATCH.toException(
+                    Map.of(TransferErrorDetailKeyEnum.REF_ID.getKey(), previous.getRefId()));
+        }
+        return Optional.of(transferMapper.toTransferReceiptDataDto(previous));
+    }
+
+    private TransferDraftStateProjection loadAndValidateActiveDraft(
+            String userId,
+            String rawInquiryToken,
+            String requestedSourceAccountId,
+            BigDecimal requestedAmount
+    ) {
+        String tokenHash = CryptoHashUtil.sha256Hex(rawInquiryToken.trim());
+        TransferDraftStateProjection draft = transferDraftRepository.findDraftStateByTokenHash(tokenHash)
+                .orElseThrow(TransferErrorEnum.INQUIRY_TOKEN_NOT_FOUND::toException);
+
+        if (!userId.equals(draft.getUserId())) {
+            throw TransferErrorEnum.INQUIRY_TOKEN_FORBIDDEN.toException();
+        }
+
+        switch (TransferDraftStateEnum.from(draft.getDraftState())) {
+            case USED -> throw TransferErrorEnum.DRAFT_ALREADY_USED.toException();
+            case EXPIRED, CANCELLED -> throw TransferErrorEnum.DRAFT_EXPIRED.toException();
+            case ACTIVE -> { }
+        }
+
+        if (draft.getAmount() != null && draft.getAmount().compareTo(requestedAmount) != 0) {
+            throw TransferErrorEnum.DRAFT_AMOUNT_MISMATCH.toException(Map.of(
+                    TransferErrorDetailKeyEnum.EXPECTED_AMOUNT.getKey(), draft.getAmount(),
+                    TransferErrorDetailKeyEnum.REQUESTED_AMOUNT.getKey(), requestedAmount
+            ));
+        }
+        if (draft.getSourceAccountId() != null && !draft.getSourceAccountId().equals(requestedSourceAccountId)) {
+            throw TransferErrorEnum.DRAFT_SOURCE_ACCOUNT_MISMATCH.toException();
+        }
+        return draft;
+    }
+
+    private Account lockOwnedSourceAccount(String sourceAccountId, String userId) {
+        Account account = accountRepository.findByIdAndUserIdForUpdate(sourceAccountId, userId)
+                .orElseThrow(() -> accountRepository.findById(sourceAccountId).isPresent()
+                        ? TransferErrorEnum.SOURCE_ACCOUNT_FORBIDDEN.toException()
+                        : TransferErrorEnum.SOURCE_ACCOUNT_NOT_FOUND.toException());
+        if (!AccountStatusEnum.ACTIVE.name().equals(account.getStatus())) {
+            throw TransferErrorEnum.SOURCE_ACCOUNT_INACTIVE.toException();
+        }
+        return account;
+    }
+
+    private TransferMethod validateMethodAndLimits(
+            String methodCode,
+            boolean isHomeBank,
+            BigDecimal transferAmount
+    ) {
+        if (TransferMethodCodeEnum.INTERNAL.name().equals(methodCode) && !isHomeBank) {
+            throw TransferErrorEnum.INTERNAL_METHOD_HOME_BANK_ONLY.toException();
+        }
+        TransferMethod method = transferMethodRepository
+                .findByMethodCodeAndIsActive(methodCode, TransferFlagEnum.ACTIVE.getValue())
+                .orElseThrow(() -> TransferErrorEnum.UNSUPPORTED_TRANSFER_METHOD.toExceptionWithSuffix(methodCode));
+
+        if (method.getMinAmount() != null && transferAmount.compareTo(method.getMinAmount()) < 0) {
+            throw TransferErrorEnum.AMOUNT_BELOW_METHOD_MIN.toException(Map.of(
+                    TransferErrorDetailKeyEnum.MIN_AMOUNT.getKey(), method.getMinAmount(),
+                    TransferErrorDetailKeyEnum.REQUESTED_AMOUNT.getKey(), transferAmount
+            ));
+        }
+        if (method.getMaxAmount() != null && transferAmount.compareTo(method.getMaxAmount()) > 0) {
+            throw TransferErrorEnum.AMOUNT_ABOVE_METHOD_MAX.toException(Map.of(
+                    TransferErrorDetailKeyEnum.MAX_AMOUNT.getKey(), method.getMaxAmount(),
+                    TransferErrorDetailKeyEnum.REQUESTED_AMOUNT.getKey(), transferAmount
+            ));
+        }
+        return method;
+    }
+
+    private void ensureWithinDailyTransferLimit(
+            Account sourceAccount,
+            BigDecimal transferAmount,
+            OffsetDateTime executedAt
+    ) {
+        BigDecimal dailyLimit = sourceAccount.getDailyTransferLimit();
+        if (dailyLimit == null) {
+            return;
+        }
+        OffsetDateTime dayStart = executedAt.atZoneSameInstant(WibTimeUtil.WIB_ZONE)
+                .toLocalDate()
+                .atStartOfDay(WibTimeUtil.WIB_ZONE)
+                .toOffsetDateTime();
+        BigDecimal usedToday = transferRepository.sumSuccessfulAmountBySourceAccountAndPeriod(
+                sourceAccount.getId(),
+                TransferStatusEnum.SUCCESS.name(),
+                dayStart,
+                dayStart.plusDays(1)
+        );
+        BigDecimal safeUsedToday = usedToday != null ? usedToday : BigDecimal.ZERO;
+        if (safeUsedToday.add(transferAmount).compareTo(dailyLimit) > 0) {
+            throw TransferErrorEnum.DAILY_LIMIT_EXCEEDED.toException(Map.of(
+                    TransferErrorDetailKeyEnum.DAILY_LIMIT.getKey(), dailyLimit,
+                    TransferErrorDetailKeyEnum.USED_TODAY.getKey(), safeUsedToday,
+                    TransferErrorDetailKeyEnum.REQUESTED_AMOUNT.getKey(), transferAmount
+            ));
+        }
+    }
+
+    private void ensureSufficientBalance(BigDecimal availableBalance, BigDecimal totalDebitAmount) {
+        if (availableBalance.compareTo(totalDebitAmount) < 0) {
+            throw TransferErrorEnum.INSUFFICIENT_BALANCE.toException(Map.of(
+                    TransferErrorDetailKeyEnum.REQUIRED_AMOUNT.getKey(), totalDebitAmount,
+                    TransferErrorDetailKeyEnum.AVAILABLE_BALANCE.getKey(), availableBalance
+            ));
+        }
+    }
+
+    private Transfer persistTransferRecord(
+            String userId,
+            String draftId,
+            String sourceAccountId,
+            String methodCode,
+            TransferExecuteRequest executeRequest,
+            BigDecimal adminFee,
+            String idempotencyKey,
+            OffsetDateTime pinVerifiedAt,
+            OffsetDateTime executedAt
+    ) {
+        String transferId = TransferIdPrefixEnum.TRANSFER.getPrefix() + CryptoHashUtil.newUuid().substring(0, 12);
+        String refId = CryptoHashUtil.generateTransactionRefId();
+        String trimmedNote = executeRequest.note() != null ? executeRequest.note().trim() : null;
+
+        Transfer transfer = Transfer.builder()
+                .id(transferId)
+                .refId(refId)
+                .userId(userId)
+                .draftId(draftId)
+                .sourceAccountId(sourceAccountId)
+                .methodCode(methodCode)
+                .amount(executeRequest.amount())
+                .feeAmount(adminFee)
+                .currency(CurrencyCodeEnum.IDR.name())
+                .purposeCode(TransferPurposeEnum.resolveCodeOrDefault(executeRequest.purposeCode()))
+                .categoryCode(LedgerCategoryCodeEnum.OUTGOING_TRANSFER.name())
+                .note(trimmedNote != null && !trimmedNote.isEmpty() ? trimmedNote : null)
+                .status(TransferStatusEnum.SUCCESS.name())
+                .switchRef(TransferIdPrefixEnum.SWITCH_REF.getPrefix() + refId)
+                .idempotencyKey(idempotencyKey)
+                .pinVerifiedAt(pinVerifiedAt)
+                .createdAt(executedAt)
+                .updatedAt(executedAt)
+                .build();
+
+        try {
+            return transferRepository.saveAndFlush(transfer);
+        } catch (DataIntegrityViolationException ex) {
+            throw TransferErrorEnum.DUPLICATE_TRANSFER.toException();
+        }
     }
 }

@@ -10,7 +10,17 @@ import id.bni.nara.module.accounts.repository.AccountRepository;
 import id.bni.nara.module.auth.service.PinVerificationService;
 import id.bni.nara.module.gamification.service.QuestSyncService;
 import id.bni.nara.module.transactions.service.TransactionsService;
+import id.bni.nara.module.transfers.mapper.TransferMapper;
+import id.bni.nara.module.transfers.model.constants.TransferDraftStateEnum;
+import id.bni.nara.module.transfers.model.constants.TransferErrorDetailKeyEnum;
 import id.bni.nara.module.transfers.model.dto.request.TransferExecuteRequest;
+import id.bni.nara.module.transfers.repository.BankRepository;
+import id.bni.nara.module.transfers.repository.TransferDraftRepository;
+import id.bni.nara.module.transfers.repository.TransferMethodRepository;
+import id.bni.nara.module.transfers.repository.TransferRepository;
+import id.bni.nara.module.transfers.repository.projection.TransferDraftStateProjection;
+import id.bni.nara.module.transfers.service.TransferLedgerService;
+import id.bni.nara.module.transfers.service.TransferRecipientService;
 import id.bni.nara.module.transfers.service.TransfersService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -32,8 +42,7 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.math.BigDecimal;
 import java.time.format.DateTimeParseException;
-import java.util.List;
-import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -57,6 +66,24 @@ class BackendAuditFixesUnitTest {
 
     @Mock
     private QuestSyncService questSyncService;
+
+    @Mock
+    private BankRepository bankRepository;
+
+    @Mock
+    private TransferMethodRepository transferMethodRepository;
+
+    @Mock
+    private TransferDraftRepository transferDraftRepository;
+
+    @Mock
+    private TransferRepository transferRepository;
+
+    @Mock
+    private TransferRecipientService transferRecipientService;
+
+    @Mock
+    private TransferLedgerService transferLedgerService;
 
     @Test
     void corsConfiguration_allowsAndExposesXRequestIdHeader() {
@@ -150,22 +177,30 @@ class BackendAuditFixesUnitTest {
     @Test
     void executeTransfer_rejectsAmountMismatchAgainstDraftBeforePinVerification() {
         TransfersService transfersService = new TransfersService(
-                jdbcTemplate, accountRepository, pinVerificationService, questSyncService
+                bankRepository,
+                transferMethodRepository,
+                transferDraftRepository,
+                transferRepository,
+                accountRepository,
+                pinVerificationService,
+                questSyncService,
+                transferRecipientService,
+                transferLedgerService,
+                new TransferMapper()
         );
 
-        when(jdbcTemplate.queryForList(anyString(), eq("usr_01"), eq("idem-01")))
-                .thenReturn(List.of());
-        when(jdbcTemplate.queryForList(anyString(), anyString()))
-                .thenReturn(List.of(Map.of(
-                        "ID", "drf_01",
-                        "USER_ID", "usr_01",
-                        "AMOUNT", BigDecimal.valueOf(100_000L),
-                        "DRAFT_STATE", "ACTIVE",
-                        "IS_HOME_BANK", 1
-                )));
+        TransferDraftStateProjection draft = mock(TransferDraftStateProjection.class);
+        when(draft.getUserId()).thenReturn("usr_01");
+        when(draft.getDraftState()).thenReturn(TransferDraftStateEnum.ACTIVE.name());
+        when(draft.getAmount()).thenReturn(BigDecimal.valueOf(100_000L));
+
+        when(transferRepository.findExecutedReceiptByUserIdAndIdempotencyKey("usr_01", "idem-01"))
+                .thenReturn(Optional.empty());
+        when(transferDraftRepository.findDraftStateByTokenHash(anyString()))
+                .thenReturn(Optional.of(draft));
 
         TransferExecuteRequest request = new TransferExecuteRequest(
-                "inq_tok_01", "acc_01", 250_000L, "BI_FAST", "OTHERS", "Uji", "123456"
+                "inq_tok_01", "acc_01", BigDecimal.valueOf(250_000L), "BI_FAST", "OTHERS", "Uji", "123456"
         );
 
         assertThatThrownBy(() -> transfersService.executeTransfer(
@@ -175,8 +210,10 @@ class BackendAuditFixesUnitTest {
                 .satisfies(ex -> {
                     BusinessException be = (BusinessException) ex;
                     assertThat(be.getErrorCode()).isEqualTo(ErrorCodeEnum.VALIDATION_ERROR);
-                    assertThat(be.getDetails()).containsEntry("expectedAmount", 100_000L);
-                    assertThat(be.getDetails()).containsEntry("requestedAmount", 250_000L);
+                    assertThat(be.getDetails()).containsEntry(
+                            TransferErrorDetailKeyEnum.EXPECTED_AMOUNT.getKey(), BigDecimal.valueOf(100_000L));
+                    assertThat(be.getDetails()).containsEntry(
+                            TransferErrorDetailKeyEnum.REQUESTED_AMOUNT.getKey(), BigDecimal.valueOf(250_000L));
                 });
 
         verifyNoInteractions(pinVerificationService);

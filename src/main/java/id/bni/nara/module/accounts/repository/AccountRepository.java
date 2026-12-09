@@ -16,6 +16,8 @@ public interface AccountRepository extends JpaRepository<Account, String> {
 
     List<Account> findByUserIdAndStatusOrderByIsPrimaryDescAccountNumberAsc(String userId, String status);
 
+    Optional<Account> findByAccountNumberAndStatus(String accountNumber, String status);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT a FROM Account a WHERE a.id = :id AND a.userId = :userId")
     Optional<Account> findByIdAndUserIdForUpdate(@Param("id") String id, @Param("userId") String userId);
