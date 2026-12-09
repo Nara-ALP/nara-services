@@ -18,6 +18,9 @@ import id.bni.nara.module.accounts.repository.EwalletAccountRepository;
 import id.bni.nara.module.assistant.ai.AiProviderRouter;
 import id.bni.nara.module.assistant.ai.ExtractedNluIntent;
 import id.bni.nara.module.assistant.ai.LlmNluProvider;
+import id.bni.nara.module.assistant.ai.NluRoutingMode;
+import id.bni.nara.module.assistant.ai.NluRoutingPolicy;
+import id.bni.nara.module.assistant.ai.OnnxLocalNluProvider;
 import id.bni.nara.module.assistant.ai.PromptGuardrail;
 import id.bni.nara.module.assistant.model.dto.request.AssistantChatRequest;
 import id.bni.nara.module.assistant.model.dto.request.AssistantTopupBillExecuteRequest;
@@ -68,6 +71,8 @@ import java.util.*;
 
 @Service
 public class AssistantService {
+
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AssistantService.class);
 
     private static final int DRAFT_TTL_MINUTES = 5;
     private static final String OUT_OF_SCOPE_REPLY =
@@ -159,10 +164,46 @@ public class AssistantService {
             ewalletHint = t0.ewalletHint();
             mutCriteria = t0.mutationCriteria();
 
+            // Model-assisted routing: when Tier-0 matched, ask the local model whether it agrees. In SHADOW mode
+            // only the disagreement is logged; in ENFORCE mode NluRoutingPolicy decides (docs/NLU_ASSISTANT.md).
+            if (resolvedAction != ParsedAction.UNKNOWN) {
+                Optional<OnnxLocalNluProvider.Analysis> analysis = aiProviderRouter.onnxAnalysisForRouting(message);
+                if (analysis.isPresent()) {
+                    NluRoutingPolicy.Decision decision = NluRoutingPolicy.decide(t0, analysis.get().detail());
+                    if (decision.changesRouting()) {
+                        var d = analysis.get().detail();
+                        boolean enforce = aiProviderRouter.onnxRoutingMode() == NluRoutingMode.ENFORCE;
+                        log.warn("NLU_ROUTING_DISAGREEMENT mode={} tier0={} model={} p1={} margin={} decision={} msg=\"{}\"",
+                                enforce ? "enforce" : "shadow", t0.action(), d.gatedLabel(),
+                                String.format("%.3f", d.p1()), String.format("%.3f", d.margin()),
+                                decision.reason(), PiiRedactionLoggingFilter.redact(message));
+                        if (enforce) {
+                            routingTier = "TIER_1_SLM";
+                            modelVersion = "onnx-bert-v1";
+                            if (decision.outcome() == NluRoutingPolicy.Outcome.REJECT_OUT_OF_SCOPE) {
+                                outOfScopeDetected = true;
+                            } else {
+                                Tier0Result reread = tier0Parser.slotsFor(decision.action(), message);
+                                resolvedAction = decision.action();
+                                resolvedAmount = reread.amount();
+                                recipientAlias = reread.recipientAlias();
+                                ewalletProvider = reread.ewalletProvider();
+                                ewalletHint = reread.ewalletHint();
+                                mutCriteria = reread.mutationCriteria();
+                                if (resolvedAction == ParsedAction.TRANSFER
+                                        && (recipientAlias == null || recipientAlias.isBlank())) {
+                                    recipientAlias = recipientSlotResolver.resolveAliasForUser(userId, message).orElse(null);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Answer to "Tidak ada nama rino ... maksudnya Rina?": a draft is only created after the user
             // confirms (tap a card, "iya", or typing the name). "bukan" asks for the name again.
             boolean hasSelectedOption = req.selectedOptionId() != null && !req.selectedOptionId().isBlank();
-            if (resolvedAction == ParsedAction.UNKNOWN || hasSelectedOption) {
+            if (!outOfScopeDetected && (resolvedAction == ParsedAction.UNKNOWN || hasSelectedOption)) {
                 Optional<TransferFollowUpService.PendingSuggestion> pending =
                         transferFollowUpService.findPendingSuggestion(userId, req.sessionId());
                 if (pending.isPresent()) {
@@ -231,7 +272,7 @@ public class AssistantService {
                     && recipientAlias != null && resolvedAmount != null;
             LlmNluProvider activeProvider = null;
             Optional<ExtractedNluIntent> nluOpt = null;
-            if (!confirmationHandled
+            if (!outOfScopeDetected && !confirmationHandled
                     && (resolvedAction == ParsedAction.UNKNOWN || resolvedAction == ParsedAction.TRANSFER) && !fullTransferCommand) {
                 Optional<TransferFollowUpService.ActiveDraft> active =
                         transferFollowUpService.findActiveDraft(userId, req.sessionId());
@@ -264,7 +305,7 @@ public class AssistantService {
             }
 
             // Tier-1 Local ONNX BERT (default) or Tier-2 Cloud LLM fallback when Tier-0 returns UNKNOWN
-            if (resolvedAction == ParsedAction.UNKNOWN) {
+            if (!outOfScopeDetected && resolvedAction == ParsedAction.UNKNOWN) {
                 if (nluOpt == null) {
                     activeProvider = aiProviderRouter.activeLlmProvider();
                     nluOpt = activeProvider.extractIntent(message);

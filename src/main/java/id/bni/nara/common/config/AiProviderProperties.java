@@ -48,10 +48,21 @@ public record AiProviderProperties(
             String modelDir,
             double confidenceThreshold,
             double marginThreshold,
-            int maxLength
+            int maxLength,
+            String routingMode
     ) {
+        /** Canonical constructor for Spring binding (the record has more than one constructor). */
+        @ConstructorBinding
+        public OnnxProperties {
+        }
+
+        /** Keeps the original four-argument form working for tests and callers. */
+        public OnnxProperties(String modelDir, double confidenceThreshold, double marginThreshold, int maxLength) {
+            this(modelDir, confidenceThreshold, marginThreshold, maxLength, "shadow");
+        }
+
         public static OnnxProperties defaults() {
-            return new OnnxProperties("./models/nara-intent-onnx", 0.78, 0.25, 64);
+            return new OnnxProperties("./models/nara-intent-onnx", 0.78, 0.25, 64, "shadow");
         }
     }
 }

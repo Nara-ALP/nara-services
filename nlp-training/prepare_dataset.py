@@ -101,6 +101,25 @@ def make_typo_variant(text: str, rng: random.Random) -> str:
     return " ".join(tokens)
 
 
+def load_holdout_norms(path: Path) -> set[str]:
+    """Normalized texts of eval/holdout.jsonl (hand-written, never trained on). Validates labels and duplicates."""
+    if not path.exists():
+        return set()
+    norms: set[str] = set()
+    with path.open("r", encoding="utf-8") as fh:
+        for line_no, raw in enumerate(fh, start=1):
+            if not raw.strip():
+                continue
+            item = json.loads(raw)
+            if item.get("label") not in ALLOWED_LABELS:
+                raise SystemExit(f"ERROR: holdout line {line_no}: invalid label {item.get('label')!r}")
+            norm = normalize_text(str(item.get("text", "")))
+            if not norm or norm in norms:
+                raise SystemExit(f"ERROR: holdout line {line_no}: blank or duplicate text")
+            norms.add(norm)
+    return norms
+
+
 def augment_with_typos(train_records: list[dict], blocked_norms: set[str], variants: int, seed: int) -> list[dict]:
     """Adds up to `variants` typo copies per TRAIN row (all labels, OOS included so the model does not
     learn "typo means in-domain"). Copies that collide with any existing train/val text are skipped,
@@ -188,7 +207,14 @@ def main() -> int:
         print(f"ERROR: Train/Val leakage detected ({len(overlap)} rows)", file=sys.stderr)
         return 1
 
-    augmented = augment_with_typos(train_records, train_norms | val_norms, args.typo_variants, args.seed)
+    holdout_norms = load_holdout_norms(base_dir / "eval" / "holdout.jsonl")
+    leaked = holdout_norms & (train_norms | val_norms)
+    if leaked:
+        print(f"ERROR: Holdout leaks into train/val ({len(leaked)} rows), e.g. {sorted(leaked)[:3]}", file=sys.stderr)
+        return 1
+
+    augmented = augment_with_typos(
+        train_records, train_norms | val_norms | holdout_norms, args.typo_variants, args.seed)
     original_train_count = len(train_records)
     train_records = train_records + augmented
 
@@ -227,6 +253,7 @@ def main() -> int:
             }
             for lbl in ALLOWED_LABELS
         },
+        "holdout_samples": len(holdout_norms),
         "oos_subgroups": dict(sorted(oos_subgroups.items())),
         "diagnostics": {
             "tier0_unknown_count": tier0_unknown_count,
@@ -240,6 +267,7 @@ def main() -> int:
     print(f"Total unique samples : {total}")
     print(f"Train / Val split    : {original_train_count} / {len(val_records)} (overlap: {len(overlap)})")
     print(f"Typo augmentation    : +{len(augmented)} train rows (train total {len(train_records)}; val untouched)")
+    print(f"Holdout (eval only)  : {len(holdout_norms)} hand-written rows, no overlap with train/val/augmentation")
     print(f"OUT_OF_SCOPE ratio   : {oos_ratio * 100:.2f}% ({label_counts['OUT_OF_SCOPE']}/{total})")
     print("\nPer-class distribution:")
     for lbl in ALLOWED_LABELS:

@@ -200,6 +200,143 @@ def apply_dual_gate(probs_row: np.ndarray, conf_thresh: float, margin_thresh: fl
     return raw_label, p1, margin
 
 
+def evaluate_holdout(ort_session, hf_tok, holdout_rows, max_length, conf_thresh, margin_thresh):
+    """Metrics on the hand-written holdout (eval/holdout.jsonl): never trained on, not used for epoch selection."""
+    texts = [r["text"] for r in holdout_rows]
+    true = [r["label"] for r in holdout_rows]
+    logits, _ = run_onnx_inference(ort_session, hf_tok, texts, max_length)
+    probs = softmax(logits)
+    gated = [apply_dual_gate(row, conf_thresh, margin_thresh) for row in probs]
+    preds = [g[0] for g in gated]
+
+    in_idx = [i for i, t in enumerate(true) if t != "OUT_OF_SCOPE"]
+    oos_idx = [i for i, t in enumerate(true) if t == "OUT_OF_SCOPE"]
+    by_subgroup: dict[str, list[bool]] = {}
+    errors = []
+    for i, row in enumerate(holdout_rows):
+        ok = preds[i] == true[i]
+        by_subgroup.setdefault(row.get("subgroup", "general"), []).append(ok)
+        if not ok:
+            errors.append({"text": row["text"], "expected": true[i], "predicted": preds[i],
+                           "p1": round(gated[i][1], 4), "subgroup": row.get("subgroup", "general")})
+    metrics = {
+        "samples": len(holdout_rows),
+        "accuracy": round(float(accuracy_score(true, preds)), 4),
+        "macro_f1": round(float(f1_score(true, preds, average="macro")), 4),
+        "in_domain_accuracy": round(sum(preds[i] == true[i] for i in in_idx) / max(1, len(in_idx)), 4),
+        "oos_false_positives": sum(1 for i in oos_idx if preds[i] != "OUT_OF_SCOPE"),
+        "oos_total": len(oos_idx),
+        "oos_false_positive_rate": round(sum(1 for i in oos_idx if preds[i] != "OUT_OF_SCOPE") / max(1, len(oos_idx)), 4),
+        "accuracy_by_subgroup": {k: f"{sum(v)}/{len(v)}" for k, v in sorted(by_subgroup.items())},
+    }
+    return metrics, errors
+
+
+def fit_for_cv(train_rows, tokenizer, args, device):
+    """Plain fine-tuning loop for cross-validation: fixed epoch count, no validation-based checkpoint
+    selection (selecting on the fold's own validation rows would make the CV score optimistic)."""
+    model = AutoModelForSequenceClassification.from_pretrained(
+        args.model, num_labels=len(LABELS), id2label=ID2LABEL, label2id=LABEL2ID).to(device)
+    loader = DataLoader(IntentDataset(train_rows, tokenizer, args.max_length), batch_size=args.batch_size, shuffle=True)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    total_steps = len(loader) * args.epochs
+    scheduler = get_linear_schedule_with_warmup(
+        optimizer, num_warmup_steps=max(1, math.ceil(0.1 * total_steps)), num_training_steps=total_steps)
+    for _ in range(args.epochs):
+        model.train()
+        for batch in loader:
+            optimizer.zero_grad()
+            loss = model(**{k: v.to(device) for k, v in batch.items()}).loss
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
+            scheduler.step()
+    model.eval()
+    return model
+
+
+def predict_probs(model, rows, tokenizer, max_length, device) -> np.ndarray:
+    loader = DataLoader(IntentDataset(rows, tokenizer, max_length), batch_size=32, shuffle=False)
+    out = []
+    with torch.no_grad():
+        for batch in loader:
+            inputs = {k: v.to(device) for k, v in batch.items() if k != "labels"}
+            out.append(model(**inputs).logits.cpu().numpy())
+    return softmax(np.concatenate(out, axis=0))
+
+
+def run_cv(args, base_dir: Path) -> int:
+    """k-fold cross-validation over dataset_nara_nlu.jsonl. Typo augmentation is applied to each fold's
+    TRAIN part only. Writes data/cv_report_aug<N>.json and data/cv_label_audit_aug<N>.txt (rows the model
+    gets wrong when it has not seen them, ranked by how little probability the true label received:
+    the top of that list is where mislabelled rows show up)."""
+    from sklearn.model_selection import StratifiedKFold
+    from prepare_dataset import augment_with_typos, load_holdout_norms, normalize_text
+
+    rows = load_jsonl(base_dir / "dataset_nara_nlu.jsonl")
+    labels = [r["label"] for r in rows]
+    blocked = {normalize_text(r["text"]) for r in rows} | load_holdout_norms(base_dir / "eval" / "holdout.jsonl")
+    device = torch.device("cpu")
+    tokenizer = AutoTokenizer.from_pretrained(args.model, use_fast=True)
+    skf = StratifiedKFold(n_splits=args.cv, shuffle=True, random_state=args.seed)
+
+    fold_metrics = []
+    audit = []
+    t0 = time.perf_counter()
+    for fold, (tr_idx, va_idx) in enumerate(skf.split(rows, labels), start=1):
+        set_seed(args.seed + fold)
+        train = [rows[i] for i in tr_idx]
+        val = [rows[i] for i in va_idx]
+        train = train + augment_with_typos(train, blocked, args.typo_variants, args.seed + fold)
+        model = fit_for_cv(train, tokenizer, args, device)
+        probs = predict_probs(model, val, tokenizer, args.max_length, device)
+        true = [r["label"] for r in val]
+        raw = [ID2LABEL[int(i)] for i in np.argmax(probs, axis=-1)]
+        gated = [apply_dual_gate(p, args.conf_threshold, args.margin_threshold)[0] for p in probs]
+        oos = [i for i, t in enumerate(true) if t == "OUT_OF_SCOPE"]
+        ind = [i for i, t in enumerate(true) if t != "OUT_OF_SCOPE"]
+        fold_metrics.append({
+            "fold": fold, "train_rows": len(train), "val_rows": len(val),
+            "raw_accuracy": float(accuracy_score(true, raw)),
+            "gated_accuracy": float(accuracy_score(true, gated)),
+            "gated_macro_f1": float(f1_score(true, gated, average="macro")),
+            "in_domain_accuracy": sum(gated[i] == true[i] for i in ind) / max(1, len(ind)),
+            "oos_false_positive_rate": sum(1 for i in oos if gated[i] != "OUT_OF_SCOPE") / max(1, len(oos)),
+        })
+        for i, row in enumerate(val):
+            if raw[i] != true[i]:
+                audit.append((float(probs[i][LABEL2ID[true[i]]]), row["text"], true[i], raw[i], float(probs[i].max())))
+        print(f"fold {fold}/{args.cv}: gated_acc={fold_metrics[-1]['gated_accuracy']:.4f} "
+              f"oos_fpr={fold_metrics[-1]['oos_false_positive_rate']:.4f} ({time.perf_counter() - t0:.0f}s)", flush=True)
+        del model
+
+    def stat(key):
+        vals = np.array([m[key] for m in fold_metrics])
+        return {"mean": round(float(vals.mean()), 4), "std": round(float(vals.std()), 4)}
+
+    report = {
+        "folds": args.cv, "typo_variants": args.typo_variants, "epochs": args.epochs, "seed": args.seed,
+        "base_model": args.model,
+        "summary": {k: stat(k) for k in ("raw_accuracy", "gated_accuracy", "gated_macro_f1",
+                                          "in_domain_accuracy", "oos_false_positive_rate")},
+        "folds_detail": fold_metrics,
+    }
+    data_dir = base_dir / "data"
+    data_dir.mkdir(exist_ok=True)
+    tag = f"aug{args.typo_variants}"
+    (data_dir / f"cv_report_{tag}.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    audit.sort()
+    with (data_dir / f"cv_label_audit_{tag}.txt").open("w", encoding="utf-8") as fh:
+        fh.write("p(true label) | true -> predicted (p1) | text   (lowest first: review these for wrong labels)\n")
+        for p_true, text, true, pred, p1 in audit:
+            fh.write(f"{p_true:.3f} | {true} -> {pred} ({p1:.2f}) | {text}\n")
+    print("\n=== Cross-validation ({} folds, typo_variants={}, epochs={}) ===".format(args.cv, args.typo_variants, args.epochs))
+    for k, v in report["summary"].items():
+        print(f"{k:<26}: {v['mean'] * 100:6.2f}% +/- {v['std'] * 100:.2f}")
+    print(f"label audit: {data_dir / f'cv_label_audit_{tag}.txt'} ({len(audit)} rows)")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Train & export NARA Tier-1 BERT NLU to INT8 ONNX")
     parser.add_argument("--model", default="indobenchmark/indobert-base-p1")
@@ -210,12 +347,18 @@ def main() -> int:
     parser.add_argument("--conf-threshold", type=float, default=0.78)
     parser.add_argument("--margin-threshold", type=float, default=0.25)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--cv", type=int, default=0,
+                        help="Run k-fold cross-validation (e.g. 5) instead of the normal train/export; recommended with --epochs 3")
+    parser.add_argument("--typo-variants", type=int, default=1,
+                        help="Typo copies per training row inside --cv folds (matches prepare_dataset.py)")
     parser.add_argument("--eval-only", action="store_true", help="Skip training/export and evaluate existing model.quant.onnx")
     args = parser.parse_args()
 
     set_seed(args.seed)
 
     base_dir = Path(__file__).resolve().parent
+    if args.cv:
+        return run_cv(args, base_dir)
     data_dir = base_dir / "data"
     output_dir = base_dir.parent / "models" / "nara-intent-onnx"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -395,6 +538,12 @@ def main() -> int:
     typo_correct, typo_details = evaluate_probes(
         ort_session, hf_tok, TYPO_PROBES, args.max_length, args.conf_threshold, args.margin_threshold)
 
+    holdout_path = base_dir / "eval" / "holdout.jsonl"
+    holdout_metrics, holdout_errors = None, []
+    if holdout_path.exists():
+        holdout_metrics, holdout_errors = evaluate_holdout(
+            ort_session, hf_tok, load_jsonl(holdout_path), args.max_length, args.conf_threshold, args.margin_threshold)
+
     model_size_mb = round(quant_path.stat().st_size / (1024 * 1024), 2)
     p50_ms = round(float(np.percentile(latencies_ms, 50)), 2)
     p95_ms = round(float(np.percentile(latencies_ms, 95)), 2)
@@ -444,6 +593,8 @@ def main() -> int:
         "typo_probes_passed": f"{typo_correct}/{len(TYPO_PROBES)}",
         "typo_probe_accuracy": round(typo_correct / len(TYPO_PROBES), 4),
         "typo_probes": typo_details,
+        "holdout_metrics": holdout_metrics,
+        "holdout_errors": holdout_errors,
     }
     (output_dir / "eval_report.json").write_text(json.dumps(eval_report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -460,6 +611,15 @@ def main() -> int:
     for p in probe_details:
         flag = "PASS" if p["pass"] else "FAIL"
         print(f"  [{flag}] exp={p['expected']:<16} pred={p['predicted']:<16} p1={p['p1']:.3f} margin={p['margin']:.3f} | {p['text']}")
+    if holdout_metrics:
+        print(f"\nHoldout ({holdout_metrics['samples']} hand-written, never trained on): "
+              f"acc={holdout_metrics['accuracy'] * 100:.2f}% in-domain={holdout_metrics['in_domain_accuracy'] * 100:.2f}% "
+              f"OOS FPR={holdout_metrics['oos_false_positive_rate'] * 100:.2f}% "
+              f"({holdout_metrics['oos_false_positives']}/{holdout_metrics['oos_total']})")
+        for sg, frac in holdout_metrics["accuracy_by_subgroup"].items():
+            print(f"  - {sg:<18}: {frac}")
+        for e in holdout_errors:
+            print(f"  [MISS] exp={e['expected']:<16} pred={e['predicted']:<16} p1={e['p1']:.3f} | {e['text']}")
     print(f"\nTypo Probes        : {typo_correct}/{len(TYPO_PROBES)} passed")
     for p in typo_details:
         flag = "PASS" if p["pass"] else "FAIL"

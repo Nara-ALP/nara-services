@@ -258,6 +258,8 @@ Subjek rate limit dihitung berdasarkan `userId` (jika sudah terautentikasi) atau
 **Daftar `payload.kind` pada `AssistantChatResponse`:**
 `TRANSFER_INTENT`, `DISAMBIGUATION`, `NOT_FOUND`, `INSUFFICIENT_BALANCE`, `TOPUP_BILL_INTENT`, `TOPUP_BILL_MULTI`, `MUTATION_QUERY`, `SPENDING_ANOMALY`, `QUEST_PROGRESS` (atau `null` untuk jawaban chat informasional).
 
+> `DISAMBIGUATION` juga dipakai untuk konfirmasi nama penerima yang mirip (typo); balas dengan teks "ya"/nama kandidat atau `selectedOptionId`. Revisi draft ("jadinya 500k aja") dan konfirmasi hanya bekerja dalam `sessionId` yang sama. Detail: [NLU_ASSISTANT.md](./NLU_ASSISTANT.md).
+
 ---
 
 ### G. wondr Wrapped (1 Endpoint)

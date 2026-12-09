@@ -6,6 +6,7 @@ Backend REST API resmi untuk ekosistem **NARA (*Sahabat Wondr*)** berbasis **Jav
 > - API Contract (Markdown): [./docs/API_CONTRACT.md](./docs/API_CONTRACT.md)
 > - Spesifikasi OpenAPI 3.0.3 (YAML): [./docs/openapi.yaml](./docs/openapi.yaml)
 > - Panduan Database Lokal (Docker): [./docs/DATABASE_DOCKER.md](./docs/DATABASE_DOCKER.md)
+> - NLU Asisten (typo, konteks, routing model, evaluasi): [./docs/NLU_ASSISTANT.md](./docs/NLU_ASSISTANT.md)
 > - Postman Collection: [./docs/NARA_ALP_Postman_Collection.json](./docs/NARA_ALP_Postman_Collection.json)
 
 ---

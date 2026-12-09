@@ -103,4 +103,69 @@ class Tier0IndonesianParserTest {
         assertThat(parser.parse("transfer ke andi 200k aja").recipientAlias()).isEqualTo("andi");
         assertThat(parser.parse("kirim ke budi 50rb deh").recipientAlias()).isEqualTo("budi");
     }
+
+    @Test
+    void weakKeywordsNeedMoneyContextSoGeneralQuestionsFallThrough() {
+        for (String offTopic : new String[]{
+                "berapa jarak dari bumi ke matahari?",
+                "tahun berapa perang dunia kedua berakhir?",
+                "berapa luas wilayah negara singapura?",
+                "cek cuaca besok"}) {
+            assertThat(parser.parse(offTopic).action()).as(offTopic).isEqualTo(ParsedAction.UNKNOWN);
+        }
+        for (String mutation : new String[]{
+                "habis berapa untuk langganan hiburan bulan juli?",
+                "cek saldo rekening aku",
+                "berapa duit yang kupakai buat ngopi bulan ini",
+                "pengeluaran bulan ini berapa"}) {
+            assertThat(parser.parse(mutation).action()).as(mutation).isEqualTo(ParsedAction.MUTATION_QUERY);
+        }
+    }
+
+    @Test
+    void bayarToAPersonIsNotAnEwalletTopup() {
+        assertThat(parser.parse("tolong bayar utangku ke hendra 400k").action()).isNotEqualTo(ParsedAction.TOPUP_EWALLET);
+        assertThat(parser.parse("bayar uang kas kelas ke salma 30rb").action()).isNotEqualTo(ParsedAction.TOPUP_EWALLET);
+        // An e-wallet name still makes it a top-up.
+        assertThat(parser.parse("bayar gopay 50rb").action()).isEqualTo(ParsedAction.TOPUP_EWALLET);
+        assertThat(parser.parse("isi saldo ovo 100rb").action()).isEqualTo(ParsedAction.TOPUP_EWALLET);
+    }
+
+    @Test
+    void realWordsAreNeverRewrittenAsKeywordTypos() {
+        // Each of these used to be "corrected" into an intent keyword.
+        for (String word : new String[]{"tabungan", "beberapa", "bersama", "rencana", "program", "dikirim", "dibayar",
+                "bernama", "seberapa", "kiri", "bakar", "berupa", "kencang", "potongan", "masukan", "bencana"}) {
+            String sentence = "ini " + word + " saja";
+            assertThat(parser.normalizeTypos(sentence)).as(word).isEqualTo(sentence);
+        }
+        assertThat(parser.parse("kenapa saldo tabungan turun drastis minggu ini?").action())
+                .isNotEqualTo(ParsedAction.SPLIT_BILL);
+        assertThat(parser.parse("ubah saldo rekening tabungan saya menjadi 1 miliar rupiah").action())
+                .isNotEqualTo(ParsedAction.SPLIT_BILL);
+    }
+
+    @Test
+    void typoNormalizationOnlyTouchesIntentedTyposAcrossTheWholeDataset() throws Exception {
+        // Intentional, meaning-preserving rewrites: a typo of "transfer" and "-ku" possessive forms of keywords.
+        java.util.Set<String> allowed = java.util.Set.of("trnsfer->transfer", "ewalletku->ewallet",
+                "pengeluaranku->pengeluaran", "tantanganku->tantangan", "pemasukanku->pemasukan");
+        var mapper = new tools.jackson.databind.ObjectMapper();
+        java.util.Set<String> unexpected = new java.util.TreeSet<>();
+        for (String line : java.nio.file.Files.readAllLines(java.nio.file.Path.of("nlp-training/dataset_nara_nlu.jsonl"))) {
+            if (line.isBlank()) {
+                continue;
+            }
+            String text = mapper.readTree(line).path("text").asString().toLowerCase();
+            String[] before = text.split("[^\\p{L}]+");
+            String[] after = parser.normalizeTypos(text).split("[^\\p{L}]+");
+            assertThat(after.length).isEqualTo(before.length);
+            for (int i = 0; i < before.length; i++) {
+                if (!before[i].equals(after[i]) && !allowed.contains(before[i] + "->" + after[i])) {
+                    unexpected.add(before[i] + "->" + after[i]);
+                }
+            }
+        }
+        assertThat(unexpected).as("unexpected rewrites in the dataset").isEmpty();
+    }
 }

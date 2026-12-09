@@ -7,7 +7,7 @@
 set -euo pipefail
 
 REPO="${NARA_MODEL_REPO:-dwiraamadhan/nara-services}"
-TAG="${NARA_MODEL_TAG:-nlu-model-v2}"
+TAG="${NARA_MODEL_TAG:-nlu-model-v3}"
 ASSET="model.quant.onnx"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -39,7 +39,8 @@ public class RecipientSlotResolver {
             "utang", "makan", "jajan", "belanja", "kos", "kosan", "patungan", "hadiah", "bensin",
             "sejuta", "seratus", "setengah", "cepek", "gocap", "gopek", "seperempat",
             "satu", "dua", "tiga", "empat", "lima", "enam", "tujuh", "delapan", "sembilan", "sepuluh",
-            "puluh", "ratus", "ribu", "juta", "bni", "bca", "mandiri", "bri", "cimb", "permata", "bsi"
+            "puluh", "ratus", "ribu", "juta", "belas", "sebelas", "seribu", "miliar", "milyar",
+            "bni", "bca", "mandiri", "bri", "cimb", "permata", "bsi"
     );
 
     private final JdbcTemplate jdbcTemplate;

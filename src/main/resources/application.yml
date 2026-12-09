@@ -68,6 +68,8 @@ nara:
       confidence-threshold: ${NARA_AI_ONNX_CONFIDENCE_THRESHOLD:0.78}
       margin-threshold: ${NARA_AI_ONNX_MARGIN_THRESHOLD:0.25}
       max-length: ${NARA_AI_ONNX_MAX_LENGTH:64}
+      # off | shadow | enforce: how the model takes part when Tier-0 regex already found an intent (docs/NLU_ASSISTANT.md)
+      routing-mode: ${NARA_AI_ONNX_ROUTING_MODE:shadow}
     stt:
       provider: ${NARA_AI_STT_PROVIDER:openai-compatible}
       base-url: ${NARA_AI_STT_BASE_URL:${NARA_AI_BASE_URL:https://ai.sumopod.com/v1}}

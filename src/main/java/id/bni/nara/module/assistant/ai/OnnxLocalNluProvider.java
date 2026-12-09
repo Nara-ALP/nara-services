@@ -165,16 +165,33 @@ public class OnnxLocalNluProvider implements LlmNluProvider, AutoCloseable {
         return enabled;
     }
 
+    /** One inference: the gate decision plus the slots extracted for the accepted label. */
+    public record Analysis(InferenceDetail detail, ExtractedNluIntent intent) {
+    }
+
+    public NluRoutingMode routingMode() {
+        return NluRoutingMode.parse(properties != null && properties.onnx() != null ? properties.onnx().routingMode() : null);
+    }
+
     @Override
     public Optional<ExtractedNluIntent> extractIntent(String sanitizedMessage) {
         if (!enabled) {
             return Optional.empty();
         }
+        return Optional.of(analyze(sanitizedMessage).intent());
+    }
+
+    /** Runs inference once; {@link #extractIntent} and the routing policy both build on this. */
+    public Analysis analyze(String sanitizedMessage) {
         InferenceDetail detail = inferDetailed(sanitizedMessage);
+        return new Analysis(detail, buildIntent(detail, sanitizedMessage));
+    }
+
+    private ExtractedNluIntent buildIntent(InferenceDetail detail, String sanitizedMessage) {
         if ("OUT_OF_SCOPE".equals(detail.gatedLabel())) {
-            return Optional.of(new ExtractedNluIntent(
+            return new ExtractedNluIntent(
                     "OUT_OF_SCOPE", null, null, null, null, null, null, null, detail.p1()
-            ));
+            );
         }
 
         String action = detail.gatedLabel();
@@ -198,7 +215,7 @@ public class OnnxLocalNluProvider implements LlmNluProvider, AutoCloseable {
             keywordFilter = criteria.keywordFilter();
         }
 
-        return Optional.of(new ExtractedNluIntent(
+        return new ExtractedNluIntent(
                 action,
                 recipientAlias,
                 amount,
@@ -208,7 +225,7 @@ public class OnnxLocalNluProvider implements LlmNluProvider, AutoCloseable {
                 period,
                 keywordFilter,
                 detail.p1()
-        ));
+        );
     }
 
     /**

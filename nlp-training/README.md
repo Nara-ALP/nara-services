@@ -40,3 +40,10 @@ Artefak output disimpan di `models/nara-intent-onnx/` (`model.quant.onnx`, `toke
    gh release create nlu-model-vN models/nara-intent-onnx/model.quant.onnx --title "NLU model vN" --notes "..."
    ```
 4. Ubah default `NARA_MODEL_TAG` di `scripts/fetch-model.sh` ke tag baru.
+
+## Evaluasi lanjutan (holdout, cross-validation, kata dikenal)
+
+- `eval/holdout.jsonl`: 178 kalimat tulisan tangan yang tidak pernah dilatih. `prepare_dataset.py` memvalidasi label/duplikat dan gagal bila holdout bocor ke train/val. Metrik masuk `eval_report.json` (`holdout_metrics`, `holdout_errors`, akurasi per `subgroup`).
+- `uv run train_and_export_onnx.py --cv 5 --epochs 3`: cross-validation stratified; menulis `data/cv_report_aug<N>.json` dan `data/cv_label_audit_aug<N>.txt` (urut dari yang paling salah; tinjau label keliru). Gunakan `--typo-variants` untuk membandingkan 0/1/2.
+- `uv run export_known_words.py`: menghasilkan `src/main/resources/nlu/known-words.txt` dari `vocab.txt` agar normalizer typo tidak mengubah kata sah.
+- Ringkasan lengkap: [../docs/NLU_ASSISTANT.md](../docs/NLU_ASSISTANT.md).
