@@ -136,7 +136,7 @@ Sebelum perbaikan ini, pesan chat tersimpan **tanpa sensor**. Baris log lama bis
 Alur ekspor, label, impor, dan latih ulang:
 
 1. **Ekspor** dengan `nlp-training/export_intent_logs.sql` (read-only).
-   - Kandidat yang diambil: pesan yang tidak dipahami (`GENERAL_HELP`, `OUT_OF_SCOPE`), yang perlu ditanyakan ulang (`NOT_FOUND`, `DISAMBIGUATION`, `RECIPIENT_SUGGESTION`), dan yang dirutekan model (`TIER_1_SLM`).
+   - Kandidat yang diambil: pesan yang tidak dipahami (`GENERAL_HELP`, `OUT_OF_SCOPE`), yang perlu ditanyakan ulang (`CLARIFICATION`, `NOT_FOUND`, `DISAMBIGUATION`, `RECIPIENT_SUGGESTION`), dan yang dirutekan model (`TIER_1_SLM`).
    - Tanpa `user_id`/`session_id`. Pesan sebelum `USER_PRIVACY_CONSENTS.memory_cleared_at` dibuang.
 2. **Sumber kedua:** log shadow mode. `uv run import_labeled_logs.py --from-app-log backend.log --out eval/candidates.csv` mengubah baris `NLU_ROUTING_DISAGREEMENT` menjadi CSV kandidat, berisi tebakan Tier-0 dan model.
 3. **Label manual:** isi kolom `label` (enam label resmi). Biarkan kosong untuk melewati baris.
