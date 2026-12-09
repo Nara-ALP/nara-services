@@ -327,7 +327,7 @@ public class AssistantService {
 
         boolean isHomeBank = transfersService.isHomeBank(bankCode);
         String method = isHomeBank ? "INTERNAL" : "BI_FAST";
-        long adminFee = transfersService.resolveMethodFee(method);
+        long adminFee = transfersService.resolveMethodFee(method).longValue();
         long required = Math.addExact(amount, adminFee);
         long available = source.getEffectiveBalance().longValue();
 
@@ -373,7 +373,7 @@ public class AssistantService {
         alreadyLogged[0] = true;
 
         TransferInquiryDataDto inquiry = transfersService.createTransferDraft(
-                userId, intentId, rcpId, source.getId(), bankCode, accNum, holder, method, amount
+                userId, intentId, rcpId, source.getId(), bankCode, accNum, holder, method, BigDecimal.valueOf(amount)
         );
 
         return new AssistantChatResponse(
@@ -726,20 +726,20 @@ public class AssistantService {
             return new TransferReceiptDataDto(
                     String.valueOf(prev.get("REF_ID")), "SUCCESS",
                     WibTimeUtil.toIsoWib(ts), WibTimeUtil.formatReceiptTimestamp(ts),
-                    ((Number) prev.get("AMOUNT")).longValue(),
-                    ((Number) prev.get("FEE_AMOUNT")).longValue(),
-                    ((Number) prev.get("TOTAL_AMOUNT")).longValue(),
+                    toBigDecimal(prev.get("AMOUNT")),
+                    toBigDecimal(prev.get("FEE_AMOUNT")),
+                    toBigDecimal(prev.get("TOTAL_AMOUNT")),
                     new ReceiptRecipientDto(String.valueOf(prev.get("PROVIDER_NAME")), "E-WALLET",
                             String.valueOf(prev.get("PHONE_NUMBER")), true),
                     new ReceiptSourceAccountDto(String.valueOf(prev.get("PRODUCT_NAME")),
                             AccountMaskingUtil.maskAccountNumber(String.valueOf(prev.get("ACCOUNT_NUMBER"))),
-                            ((Number) prev.get("EFFECTIVE_BALANCE")).longValue())
+                            toBigDecimal(prev.get("EFFECTIVE_BALANCE")))
             );
         }
 
         // 2. Validate single-use e-wallet draft via v_ewallet_draft_state
         List<Map<String, Object>> draftRows = jdbcTemplate.queryForList(
-                "SELECT id, user_id, ewallet_account_id, intent_id, amount, fee_amount, draft_state FROM v_ewallet_draft_state WHERE token_hash = ?",
+                "SELECT id, user_id, ewallet_account_id, source_account_id, intent_id, amount, fee_amount, draft_state FROM v_ewallet_draft_state WHERE token_hash = ?",
                 CryptoHashUtil.sha256Hex(req.inquiryToken().trim())
         );
         if (draftRows.isEmpty()) {
@@ -763,6 +763,13 @@ public class AssistantService {
                     Map.of("expectedAmount", draftAmount.longValue(), "requestedAmount", req.amount())
             );
         }
+        Object draftSourceObj = draft.get("SOURCE_ACCOUNT_ID");
+        if (draftSourceObj != null && !String.valueOf(draftSourceObj).equals(req.sourceAccountId().trim())) {
+            throw new BusinessException(
+                    ErrorCodeEnum.VALIDATION_ERROR,
+                    "Rekening sumber tidak sesuai dengan draf top-up e-wallet."
+            );
+        }
 
         String draftId = String.valueOf(draft.get("ID"));
 
@@ -774,6 +781,9 @@ public class AssistantService {
         // 4. Lock source account (FOR UPDATE)
         Account source = accountRepository.findByIdAndUserIdForUpdate(req.sourceAccountId().trim(), userId)
                 .orElseThrow(() -> new BusinessException(ErrorCodeEnum.FORBIDDEN, "Rekening sumber tidak valid."));
+        if (!"ACTIVE".equals(source.getStatus())) {
+            throw new BusinessException(ErrorCodeEnum.ACCOUNT_INACTIVE, "Rekening sumber tidak aktif atau dibekukan.");
+        }
 
         EwalletAccount wallet = ewalletRepository.findByIdAndUserId(
                         String.valueOf(draft.get("EWALLET_ACCOUNT_ID")), userId)
@@ -801,7 +811,7 @@ public class AssistantService {
         ewalletRepository.save(wallet);
 
         String topupId = "ewt_" + CryptoHashUtil.newUuid().substring(0, 12);
-        String refId = WibTimeUtil.refPrefixNow() + String.format("%06d", Math.abs(topupId.hashCode()) % 1_000_000);
+        String refId = CryptoHashUtil.generateTransactionRefId();
 
         try {
             jdbcTemplate.update(
@@ -851,14 +861,24 @@ public class AssistantService {
         return new TransferReceiptDataDto(
                 refId, "SUCCESS",
                 WibTimeUtil.toIsoWib(now), WibTimeUtil.formatReceiptTimestamp(now),
-                req.amount(), ewalletFee, totalAmount,
+                BigDecimal.valueOf(req.amount()), BigDecimal.valueOf(ewalletFee), BigDecimal.valueOf(totalAmount),
                 new ReceiptRecipientDto(wallet.getProviderName(), "E-WALLET", wallet.getPhoneNumber(), true),
                 new ReceiptSourceAccountDto(
                         source.getProductName(),
                         AccountMaskingUtil.maskAccountNumber(source.getAccountNumber()),
-                        newBalance.longValue()
+                        newBalance
                 )
         );
+    }
+
+    private BigDecimal toBigDecimal(Object value) {
+        if (value instanceof BigDecimal decimal) {
+            return decimal;
+        }
+        if (value instanceof Number number) {
+            return new BigDecimal(number.toString());
+        }
+        return BigDecimal.ZERO;
     }
 
     private void logIntent(

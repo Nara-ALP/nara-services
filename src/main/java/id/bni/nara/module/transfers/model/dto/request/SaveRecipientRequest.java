@@ -4,13 +4,13 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
 public record SaveRecipientRequest(
-        @NotBlank(message = "Nama alias wajib diisi.")
-        @Size(max = 25, message = "Nama alias maksimal 25 karakter.")
+        @NotBlank(message = "Alias name is required.")
+        @Size(max = 25, message = "Alias name must be at most 25 characters.")
         String aliasName,
-        @NotBlank(message = "Kode bank wajib diisi.")
+        @NotBlank(message = "Bank code is required.")
         String bankCode,
-        @NotBlank(message = "Nomor rekening wajib diisi.")
-        @Size(min = 6, max = 32, message = "Nomor rekening harus 6-32 karakter.")
+        @NotBlank(message = "Account number is required.")
+        @Size(min = 6, max = 32, message = "Account number must be between 6 and 32 characters.")
         String accountNumber
 ) {
 }

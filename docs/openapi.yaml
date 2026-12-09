@@ -1790,8 +1790,7 @@ components:
         label:
           type: string
         adminFee:
-          type: integer
-          format: int64
+          type: number
 
     TransferPurposeOptionDto:
       type: object
@@ -1828,8 +1827,7 @@ components:
         sourceAccountId:
           type: string
         amount:
-          type: integer
-          format: int64
+          type: number
           minimum: 1
         transferMethod:
           type: string
@@ -1864,8 +1862,7 @@ components:
         maskedAccountNumber:
           type: string
         remainingBalance:
-          type: integer
-          format: int64
+          type: number
 
     TransferReceiptDataDto:
       type: object
@@ -1879,14 +1876,11 @@ components:
         formattedTimestamp:
           type: string
         amount:
-          type: integer
-          format: int64
+          type: number
         adminFee:
-          type: integer
-          format: int64
+          type: number
         totalAmount:
-          type: integer
-          format: int64
+          type: number
         recipient:
           $ref: '#/components/schemas/ReceiptRecipientDto'
         sourceAccount:
