@@ -1,6 +1,6 @@
-package id.bni.nara.module.transfers.model.entity;
+package id.bni.nara.module.transactions.model.entity;
 
-import id.bni.nara.module.transfers.model.constants.LedgerEntryStatusEnum;
+import id.bni.nara.module.transactions.model.constants.LedgerEntryStatusEnum;
 import jakarta.persistence.*;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;

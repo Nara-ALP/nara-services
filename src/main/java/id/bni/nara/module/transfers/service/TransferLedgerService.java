@@ -1,14 +1,14 @@
 package id.bni.nara.module.transfers.service;
 
-import id.bni.nara.module.transfers.model.constants.LedgerCategoryCodeEnum;
-import id.bni.nara.module.transfers.model.constants.LedgerEntryCodeEnum;
-import id.bni.nara.module.transfers.model.constants.LedgerEntryStatusEnum;
-import id.bni.nara.module.transfers.model.constants.LedgerEntryTypeEnum;
+import id.bni.nara.module.transactions.model.constants.LedgerCategoryCodeEnum;
+import id.bni.nara.module.transactions.model.constants.LedgerEntryCodeEnum;
+import id.bni.nara.module.transactions.model.constants.LedgerEntryStatusEnum;
+import id.bni.nara.module.transactions.model.constants.LedgerEntryTypeEnum;
+import id.bni.nara.module.transactions.model.entity.AccountLedgerEntry;
+import id.bni.nara.module.transactions.repository.AccountLedgerEntryRepository;
 import id.bni.nara.module.transfers.model.constants.TransferHistoryStepEnum;
 import id.bni.nara.module.transfers.model.constants.TransferLedgerDescriptionEnum;
-import id.bni.nara.module.transfers.model.entity.AccountLedgerEntry;
 import id.bni.nara.module.transfers.model.entity.TransferStatusHistory;
-import id.bni.nara.module.transfers.repository.AccountLedgerEntryRepository;
 import id.bni.nara.module.transfers.repository.TransferStatusHistoryRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
