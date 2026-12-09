@@ -260,6 +260,8 @@ Subjek rate limit dihitung berdasarkan `userId` (jika sudah terautentikasi) atau
 
 > `DISAMBIGUATION` juga dipakai untuk konfirmasi nama penerima yang mirip (typo); balas dengan teks "ya"/nama kandidat atau `selectedOptionId`. Revisi draft ("jadinya 500k aja") dan konfirmasi hanya bekerja dalam `sessionId` yang sama. Detail: [NLU_ASSISTANT.md](./NLU_ASSISTANT.md).
 
+> Jawaban `MUTATION_QUERY` mengenali periode "hari ini", "kemarin", "minggu ini/lalu", "7/30 hari terakhir", dan "3 bulan terakhir" (selain bulan). Total tidak menghitung transaksi berstatus `FAILED`.
+
 ---
 
 ### G. wondr Wrapped (1 Endpoint)

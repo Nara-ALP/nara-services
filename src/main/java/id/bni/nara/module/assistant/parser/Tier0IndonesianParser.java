@@ -5,6 +5,7 @@ import id.bni.nara.common.util.IndonesianNumberParser;
 import id.bni.nara.common.util.WibTimeUtil;
 import org.springframework.stereotype.Component;
 
+import java.time.OffsetDateTime;
 import java.time.YearMonth;
 import java.util.List;
 import java.util.Map;
@@ -27,14 +28,39 @@ public class Tier0IndonesianParser {
         UNKNOWN
     }
 
+    /**
+     * Mutation query filters. {@code period} (YYYY-MM) is used for month questions. When the user asks
+     * for a shorter window ("hari ini", "kemarin", "minggu ini", "7 hari terakhir") {@code startInclusive}
+     * is set (and {@code endExclusive} when the window is closed), following the presets of the
+     * transactions module (TransactionsService: TODAY, LAST_7_DAYS, LAST_30_DAYS, LAST_3_MONTHS).
+     */
     public record ParsedMutationCriteria(
             String period,
             String periodLabel,
             String categoryCode,
             String categoryLabel,
             String keywordFilter,
-            boolean isIncomeQuery
-    ) {}
+            boolean isIncomeQuery,
+            OffsetDateTime startInclusive,
+            OffsetDateTime endExclusive
+    ) {
+        public ParsedMutationCriteria(String period, String periodLabel, String categoryCode,
+                                      String categoryLabel, String keywordFilter, boolean isIncomeQuery) {
+            this(period, periodLabel, categoryCode, categoryLabel, keywordFilter, isIncomeQuery, null, null);
+        }
+
+        public boolean hasDateRange() {
+            return startInclusive != null;
+        }
+
+        ParsedMutationCriteria withRange(String newPeriod, String label, OffsetDateTime start, OffsetDateTime end) {
+            return new ParsedMutationCriteria(newPeriod, label, categoryCode, categoryLabel, keywordFilter,
+                    isIncomeQuery, start, end);
+        }
+    }
+
+    private record DateWindow(String label, OffsetDateTime start, OffsetDateTime end) {
+    }
 
     public record Tier0Result(
             ParsedAction action,
@@ -292,12 +318,57 @@ public class Tier0IndonesianParser {
     );
 
     public ParsedMutationCriteria parseMutationCriteria(String message) {
+        return parseMutationCriteria(message, WibTimeUtil.nowWib());
+    }
+
+    /** Same as {@link #parseMutationCriteria(String)} with an explicit clock, for tests. */
+    public ParsedMutationCriteria parseMutationCriteria(String message, OffsetDateTime nowWib) {
         String lower = message.toLowerCase();
-        YearMonth currentYm = YearMonth.now(WibTimeUtil.WIB_ZONE);
+        ParsedMutationCriteria base = monthCriteria(lower, YearMonth.from(nowWib));
+        DateWindow window = dateWindow(lower, nowWib);
+        if (window == null) {
+            return base;
+        }
+        String period = YearMonth.from(window.start().atZoneSameInstant(WibTimeUtil.WIB_ZONE)).toString();
+        return base.withRange(period, window.label(), window.start(), window.end());
+    }
+
+    /**
+     * Short windows, checked before month names. Mirrors the transactions module presets: "hari ini" is
+     * today from 00:00 WIB, "N hari terakhir" is now minus N days. Weeks start on Monday.
+     */
+    private static DateWindow dateWindow(String lower, OffsetDateTime now) {
+        OffsetDateTime today = now.toLocalDate().atStartOfDay(WibTimeUtil.WIB_ZONE).toOffsetDateTime();
+        OffsetDateTime monday = today.minusDays(now.getDayOfWeek().getValue() - 1L);
+        if (lower.matches(".*\\bhari ini\\b.*")) {
+            return new DateWindow("hari ini", today, null);
+        }
+        if (lower.matches(".*\\bkemarin\\b.*") && !lower.matches(".*\\bbulan kemarin\\b.*")) {
+            return new DateWindow("kemarin", today.minusDays(1), today);
+        }
+        if (lower.matches(".*\\b(minggu|pekan) (lalu|kemarin)\\b.*")) {
+            return new DateWindow("minggu lalu", monday.minusWeeks(1), monday);
+        }
+        if (lower.matches(".*\\b(minggu|pekan) ini\\b.*")) {
+            return new DateWindow("minggu ini", monday, null);
+        }
+        if (lower.matches(".*\\b(7|tujuh) hari\\b.*|.*\\bseminggu (terakhir|belakangan)\\b.*")) {
+            return new DateWindow("7 hari terakhir", now.minusDays(7), null);
+        }
+        if (lower.matches(".*\\b(30|tiga puluh) hari\\b.*|.*\\bsebulan (terakhir|belakangan)\\b.*")) {
+            return new DateWindow("30 hari terakhir", now.minusDays(30), null);
+        }
+        if (lower.matches(".*\\b(3|tiga) bulan (terakhir|belakangan)\\b.*")) {
+            return new DateWindow("3 bulan terakhir", now.minusMonths(3), null);
+        }
+        return null;
+    }
+
+    private ParsedMutationCriteria monthCriteria(String lower, YearMonth currentYm) {
         String period = currentYm.toString();
         String periodLabel = WibTimeUtil.formatMonthLabel(period) + " (bulan ini)";
 
-        if (lower.matches(".*\\b(bulan lalu)\\b.*")) {
+        if (lower.matches(".*\\b(bulan lalu|bulan kemarin)\\b.*")) {
             YearMonth prev = currentYm.minusMonths(1);
             period = prev.toString();
             periodLabel = WibTimeUtil.formatMonthLabel(period) + " (bulan lalu)";

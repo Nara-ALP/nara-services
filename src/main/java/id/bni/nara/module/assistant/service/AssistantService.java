@@ -331,7 +331,12 @@ public class AssistantService {
                                 && (recipientAlias == null || recipientAlias.isBlank())) {
                             recipientAlias = recipientSlotResolver.resolveAliasForUser(userId, message).orElse(null);
                         }
-                        if (resolvedAction == ParsedAction.MUTATION_QUERY && mutCriteria == null) {
+                        ParsedMutationCriteria localWindow = resolvedAction == ParsedAction.MUTATION_QUERY && mutCriteria == null
+                                ? tier0Parser.parseMutationCriteria(message) : null;
+                        if (localWindow != null && localWindow.hasDateRange()) {
+                            // "hari ini", "minggu ini", ...: the NLU intent only carries a month, keep the window.
+                            mutCriteria = localWindow;
+                        } else if (resolvedAction == ParsedAction.MUTATION_QUERY && mutCriteria == null) {
                             String p = nlu.period() != null ? nlu.period() : WibTimeUtil.currentPeriodYm();
                             String catName = nlu.categoryCode() != null
                                     ? CategoryMetaCatalog.get(nlu.categoryCode()).name()
@@ -823,11 +828,22 @@ public class AssistantService {
 
     private AssistantChatResponse handleMutationQuery(String userId, String intentId, ParsedMutationCriteria criteria) {
         String entryType = criteria.isIncomeQuery() ? "CREDIT" : "DEBIT";
-        StringBuilder where = new StringBuilder(" WHERE user_id = ? AND period_ym = ? AND entry_type = ? ");
+        StringBuilder where = new StringBuilder(" WHERE user_id = ? AND entry_type = ? ");
         List<Object> params = new ArrayList<>();
         params.add(userId);
-        params.add(criteria.period());
         params.add(entryType);
+        if (criteria.hasDateRange()) {
+            // "hari ini", "kemarin", "minggu ini", "7 hari terakhir": same windows as the transactions module.
+            where.append(" AND created_at >= ? ");
+            params.add(Timestamp.from(criteria.startInclusive().toInstant()));
+            if (criteria.endExclusive() != null) {
+                where.append(" AND created_at < ? ");
+                params.add(Timestamp.from(criteria.endExclusive().toInstant()));
+            }
+        } else {
+            where.append(" AND period_ym = ? ");
+            params.add(criteria.period());
+        }
 
         if (criteria.categoryCode() != null) {
             where.append(" AND category_code = ? ");
@@ -840,8 +856,10 @@ public class AssistantService {
             params.add(kw);
         }
 
+        // Failed transactions never moved money, so they are listed below but not counted in the total.
         Map<String, Object> agg = jdbcTemplate.queryForMap(
-                "SELECT COALESCE(SUM(amount), 0) AS total_amt, COUNT(*) AS tx_cnt FROM v_all_transactions " + where,
+                "SELECT COALESCE(SUM(amount), 0) AS total_amt, COUNT(*) AS tx_cnt FROM v_all_transactions " + where
+                        + " AND status <> 'FAILED'",
                 params.toArray()
         );
         long totalAmt = ((Number) agg.get("TOTAL_AMT")).longValue();
@@ -873,9 +891,10 @@ public class AssistantService {
                 params.toArray()
         );
 
+        String when = (criteria.periodLabel().endsWith("terakhir") ? " dalam " : " pada ") + criteria.periodLabel();
         String reply = txCount == 0
-                ? "Tidak ditemukan transaksi " + criteria.categoryLabel() + " pada " + criteria.periodLabel() + " (Total: Rp0)."
-                : "Total " + criteria.categoryLabel() + " pada " + criteria.periodLabel() + " adalah "
+                ? "Tidak ditemukan transaksi " + criteria.categoryLabel() + when + " (Total: Rp0)."
+                : "Total " + criteria.categoryLabel() + when + " adalah "
                 + IdrFormatter.formatIdr(totalAmt) + " (" + txCount + " transaksi).";
 
         return new AssistantChatResponse(

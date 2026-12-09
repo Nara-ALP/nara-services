@@ -65,8 +65,8 @@ nara:
     cloud-fallback-enabled: ${NARA_AI_CLOUD_FALLBACK_ENABLED:false}
     onnx:
       model-dir: ${NARA_AI_ONNX_MODEL_DIR:./models/nara-intent-onnx}
-      confidence-threshold: ${NARA_AI_ONNX_CONFIDENCE_THRESHOLD:0.78}
-      margin-threshold: ${NARA_AI_ONNX_MARGIN_THRESHOLD:0.25}
+      confidence-threshold: ${NARA_AI_ONNX_CONFIDENCE_THRESHOLD:0.60}
+      margin-threshold: ${NARA_AI_ONNX_MARGIN_THRESHOLD:0.20}
       max-length: ${NARA_AI_ONNX_MAX_LENGTH:64}
       # off | shadow | enforce: how the model takes part when Tier-0 regex already found an intent (docs/NLU_ASSISTANT.md)
       routing-mode: ${NARA_AI_ONNX_ROUTING_MODE:shadow}

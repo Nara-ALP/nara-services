@@ -50,6 +50,7 @@ public class OnnxLocalNluProvider implements LlmNluProvider, AutoCloseable {
     private final boolean enabled;
     private final double confidenceThreshold;
     private final double marginThreshold;
+    private final double temperature;
     private final int maxLength;
     private final List<String> labels;
     private final OrtEnvironment ortEnv;
@@ -70,14 +71,17 @@ public class OnnxLocalNluProvider implements LlmNluProvider, AutoCloseable {
                 ? properties.onnx()
                 : AiProviderProperties.OnnxProperties.defaults();
 
-        double cfgConf = onnxCfg.confidenceThreshold() > 0 ? onnxCfg.confidenceThreshold() : 0.78;
-        double cfgMargin = onnxCfg.marginThreshold() > 0 ? onnxCfg.marginThreshold() : 0.25;
+        double cfgConf = onnxCfg.confidenceThreshold() > 0
+                ? onnxCfg.confidenceThreshold() : AiProviderProperties.OnnxProperties.DEFAULT_CONFIDENCE_THRESHOLD;
+        double cfgMargin = onnxCfg.marginThreshold() > 0
+                ? onnxCfg.marginThreshold() : AiProviderProperties.OnnxProperties.DEFAULT_MARGIN_THRESHOLD;
         int cfgMaxLen = onnxCfg.maxLength() > 0 ? onnxCfg.maxLength() : 64;
 
         Path modelDir = resolveModelDir(onnxCfg.modelDir());
         List<String> loadedLabels = DEFAULT_LABELS;
         String onnxFilename = "model.quant.onnx";
         String tokenizerFilename = "tokenizer.json";
+        double loadedTemperature = 1.0;
 
         if (modelDir != null) {
             Path labelsFile = modelDir.resolve("labels.json");
@@ -89,6 +93,15 @@ public class OnnxLocalNluProvider implements LlmNluProvider, AutoCloseable {
                     }
                     if (meta.has("tokenizerFile") && !meta.path("tokenizerFile").asString("").isBlank()) {
                         tokenizerFilename = meta.path("tokenizerFile").asString("");
+                    }
+                    loadedTemperature = readTemperature(meta);
+                    if (meta.has("confidenceThreshold") && meta.has("marginThreshold")
+                            && (meta.path("confidenceThreshold").asDouble(cfgConf) != cfgConf
+                            || meta.path("marginThreshold").asDouble(cfgMargin) != cfgMargin)) {
+                        log.info("labels.json was calibrated with confidence={} margin={}; configured gate is "
+                                        + "confidence={} margin={} (NARA_AI_ONNX_CONFIDENCE_THRESHOLD / _MARGIN_THRESHOLD)",
+                                meta.path("confidenceThreshold").asDouble(), meta.path("marginThreshold").asDouble(),
+                                cfgConf, cfgMargin);
                     }
                     if (meta.has("labels") && meta.get("labels").isArray()) {
                         List<String> parsed = new ArrayList<>();
@@ -107,6 +120,7 @@ public class OnnxLocalNluProvider implements LlmNluProvider, AutoCloseable {
 
         this.confidenceThreshold = cfgConf;
         this.marginThreshold = cfgMargin;
+        this.temperature = loadedTemperature;
         this.maxLength = cfgMaxLen;
         this.labels = loadedLabels;
 
@@ -134,8 +148,8 @@ public class OnnxLocalNluProvider implements LlmNluProvider, AutoCloseable {
                         Map.of("maxLength", String.valueOf(cfgMaxLen), "truncation", "true")
                 );
                 ready = true;
-                log.info("OnnxLocalNluProvider loaded model from {} (labels={}, confThreshold={}, marginThreshold={})",
-                        onnxPath, loadedLabels.size(), cfgConf, cfgMargin);
+                log.info("OnnxLocalNluProvider loaded model from {} (labels={}, confThreshold={}, marginThreshold={}, temperature={})",
+                        onnxPath, loadedLabels.size(), cfgConf, cfgMargin, loadedTemperature);
             } catch (Exception ex) {
                 log.warn("Failed to initialize OnnxLocalNluProvider from {}: {}", modelDir, ex.getMessage());
                 closeQuietly(sessionRef);
@@ -247,7 +261,7 @@ public class OnnxLocalNluProvider implements LlmNluProvider, AutoCloseable {
             long[] typeIds = padOrTruncate(enc.getTypeIds(), maxLength, 0L);
 
             float[] logits = runOnnxSession(ids, mask, typeIds);
-            double[] probs = softmax(logits);
+            double[] probs = softmax(logits, temperature);
 
             int topIdx = 0;
             int secondIdx = 0;
@@ -323,6 +337,16 @@ public class OnnxLocalNluProvider implements LlmNluProvider, AutoCloseable {
     }
 
     static double[] softmax(float[] logits) {
+        return softmax(logits, 1.0);
+    }
+
+    /**
+     * Softmax of {@code logits / temperature}. The temperature comes from labels.json ("temperature", written by
+     * train_and_export_onnx.py --calibrate); 1.0 means plain softmax. It changes how confident the model
+     * claims to be, never which label wins.
+     */
+    public static double[] softmax(float[] logits, double temperature) {
+        double t = temperature > 0.0 && Double.isFinite(temperature) ? temperature : 1.0;
         double max = Double.NEGATIVE_INFINITY;
         for (float v : logits) {
             if (v > max) max = v;
@@ -330,13 +354,31 @@ public class OnnxLocalNluProvider implements LlmNluProvider, AutoCloseable {
         double sum = 0.0;
         double[] exp = new double[logits.length];
         for (int i = 0; i < logits.length; i++) {
-            exp[i] = Math.exp(logits[i] - max);
+            exp[i] = Math.exp((logits[i] - max) / t);
             sum += exp[i];
         }
         for (int i = 0; i < exp.length; i++) {
             exp[i] = sum > 0.0 ? exp[i] / sum : 0.0;
         }
         return exp;
+    }
+
+    /** "temperature" from labels.json; 1.0 when missing (older models) or not a positive number. */
+    public static double readTemperature(JsonNode meta) {
+        JsonNode node = meta.path("temperature");
+        if (!node.isNumber()) {
+            return 1.0;
+        }
+        double t = node.asDouble();
+        if (!(t > 0.0) || !Double.isFinite(t)) {
+            log.warn("Ignoring invalid temperature {} in labels.json, using 1.0", t);
+            return 1.0;
+        }
+        return t;
+    }
+
+    public double temperature() {
+        return temperature;
     }
 
     private static Path resolveModelDir(String configuredDir) {

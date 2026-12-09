@@ -55,7 +55,7 @@ class RoutingReplayTest {
 
         try (OnnxLocalNluProvider provider = new OnnxLocalNluProvider(
                 new AiProviderProperties("onnx-local", "", "", "", 5000, null,
-                        new AiProviderProperties.OnnxProperties("./models/nara-intent-onnx", 0.78, 0.25, 64, "enforce"), false),
+                        new AiProviderProperties.OnnxProperties("./models/nara-intent-onnx", 0.60, 0.20, 64, "enforce"), false),
                 parser, mapper)) {
             assumeTrue(provider.isEnabled(), "ONNX model not installed (scripts/fetch-model.sh)");
 

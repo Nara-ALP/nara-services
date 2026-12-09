@@ -168,4 +168,46 @@ class Tier0IndonesianParserTest {
         }
         assertThat(unexpected).as("unexpected rewrites in the dataset").isEmpty();
     }
+
+    @Test
+    void mutationQueriesUnderstandDayAndWeekWindowsLikeTheTransactionsModule() {
+        // Wednesday 9 Dec 2026, 14:30 WIB.
+        java.time.OffsetDateTime now = java.time.OffsetDateTime.parse("2026-12-09T14:30:00+07:00");
+        java.time.OffsetDateTime today = java.time.OffsetDateTime.parse("2026-12-09T00:00:00+07:00");
+        java.time.OffsetDateTime monday = java.time.OffsetDateTime.parse("2026-12-07T00:00:00+07:00");
+
+        record Case(String text, String label, java.time.OffsetDateTime start, java.time.OffsetDateTime end) {
+        }
+        for (Case c : java.util.List.of(
+                new Case("transaksi hari ini apa aja", "hari ini", today, null),
+                new Case("pengeluaran kemarin berapa", "kemarin", today.minusDays(1), today),
+                new Case("uang keluar minggu ini", "minggu ini", monday, null),
+                new Case("habis berapa minggu lalu", "minggu lalu", monday.minusWeeks(1), monday),
+                new Case("pengeluaran 7 hari terakhir", "7 hari terakhir", now.minusDays(7), null),
+                new Case("total jajan seminggu terakhir", "7 hari terakhir", now.minusDays(7), null),
+                new Case("mutasi 30 hari terakhir", "30 hari terakhir", now.minusDays(30), null),
+                new Case("riwayat transaksi 3 bulan terakhir", "3 bulan terakhir", now.minusMonths(3), null))) {
+            var crit = parser.parseMutationCriteria(c.text(), now);
+            assertThat(crit.hasDateRange()).as(c.text()).isTrue();
+            assertThat(crit.periodLabel()).as(c.text()).isEqualTo(c.label());
+            assertThat(crit.startInclusive()).as(c.text()).isEqualTo(c.start());
+            assertThat(crit.endExclusive()).as(c.text()).isEqualTo(c.end());
+        }
+        // A window keeps the category filter.
+        var food = parser.parseMutationCriteria("habis berapa buat makan hari ini", now);
+        assertThat(food.categoryCode()).isEqualTo("FOOD_BEVERAGE");
+        assertThat(food.hasDateRange()).isTrue();
+    }
+
+    @Test
+    void monthQuestionsStayMonthBased() {
+        java.time.OffsetDateTime now = java.time.OffsetDateTime.parse("2026-12-09T14:30:00+07:00");
+        var thisMonth = parser.parseMutationCriteria("pengeluaran bulan ini berapa", now);
+        assertThat(thisMonth.hasDateRange()).isFalse();
+        assertThat(thisMonth.period()).isEqualTo("2026-12");
+        var lastMonth = parser.parseMutationCriteria("habis berapa bulan kemarin", now);
+        assertThat(lastMonth.hasDateRange()).isFalse();
+        assertThat(lastMonth.period()).isEqualTo("2026-11");
+        assertThat(parser.parseMutationCriteria("rekap pengeluaran bulan september", now).period()).isEqualTo("2026-09");
+    }
 }

@@ -13,7 +13,7 @@ pesan -> PromptGuardrail -> Tier-0 (regex + typo)  -> [routing model] -> sesi/ko
 2. **Tier-0** (`Tier0IndonesianParser`): regex deterministik. Sebelum regex, `normalizeTypos` memperbaiki typo kata kunci.
 3. **Routing model** (`NluRoutingPolicy`, bagian 5): model ONNX boleh mengoreksi Tier-0 yang lemah.
 4. **Konteks sesi** (bagian 3 dan 4): revisi draft dan konfirmasi nama.
-5. **ONNX fallback**: bila Tier-0 `UNKNOWN`, model IndoBERT INT8 mengklasifikasi (6 label, gerbang ganda confidence 0.78 dan margin 0.25).
+5. **ONNX fallback**: bila Tier-0 `UNKNOWN`, model IndoBERT INT8 mengklasifikasi (6 label, gerbang ganda confidence 0.60 dan margin 0.20, hasil kalibrasi; lihat bagian 14).
 
 ## 2. Toleransi typo
 
@@ -93,8 +93,8 @@ uv run export_known_words.py              # segarkan known-words.txt bila vocab 
 |---|---|---|
 | `NARA_AI_PROVIDER` | `onnx-local` | Penyedia NLU |
 | `NARA_AI_ONNX_ROUTING_MODE` | `shadow` | `off` / `shadow` / `enforce` |
-| `NARA_AI_ONNX_CONFIDENCE_THRESHOLD` | `0.78` | Gerbang confidence model |
-| `NARA_AI_ONNX_MARGIN_THRESHOLD` | `0.25` | Gerbang margin top-1 vs top-2 |
+| `NARA_AI_ONNX_CONFIDENCE_THRESHOLD` | `0.60` | Gerbang confidence model (dulu 0.78) |
+| `NARA_AI_ONNX_MARGIN_THRESHOLD` | `0.20` | Gerbang margin top-1 vs top-2 (dulu 0.25) |
 
 ## 10. Perubahan kontrak API
 
@@ -102,3 +102,75 @@ uv run export_known_words.py              # segarkan known-words.txt bila vocab 
 - `selectedOptionId` dapat dikirim untuk memilih kandidat saat konfirmasi.
 - `sessionId` yang stabil diperlukan agar revisi draft dan konfirmasi bekerja.
 - Tidak ada field respons baru; klien lama tetap kompatibel.
+
+## 11. Pertanyaan mutasi: periode dan status
+
+Selaras dengan modul transaksi (`TransactionsService`, preset `TODAY`, `LAST_7_DAYS`, `LAST_30_DAYS`, `LAST_3_MONTHS`):
+
+| Frasa | Rentang (WIB) |
+|---|---|
+| "hari ini" | hari ini 00:00 s.d. sekarang |
+| "kemarin" | kemarin 00:00 s.d. hari ini 00:00 |
+| "minggu ini" / "pekan ini" | Senin 00:00 s.d. sekarang |
+| "minggu lalu" / "pekan lalu" | Senin minggu lalu s.d. Senin minggu ini |
+| "7 hari terakhir", "seminggu terakhir" | sekarang - 7 hari |
+| "30 hari terakhir", "sebulan terakhir" | sekarang - 30 hari |
+| "3 bulan terakhir" | sekarang - 3 bulan |
+| "bulan ini", "bulan lalu"/"bulan kemarin", nama bulan | sebulan penuh (perilaku lama) |
+
+- Rentang pendek dipakai juga saat intent datang dari model ONNX (intent model hanya membawa bulan).
+- **Total dan jumlah transaksi tidak menghitung status `FAILED`** (uangnya tidak berpindah). `PENDING` tetap dihitung. Daftar 5 transaksi terakhir tetap menampilkan semua status.
+
+## 12. Privasi log asisten
+
+`PiiRedactionLoggingFilter.redact()` dipakai sebelum pesan masuk ke log aplikasi (`NLU_ROUTING_DISAGREEMENT`) dan ke `ASSISTANT_INTENT_LOGS.message_redacted`:
+
+- PIN/password di teks bebas ("pin saya 123456", "Password: 654321") menjadi `******`.
+- Deret angka >= 10 digit (rekening, NIK, HP) menjadi `******` + 3 digit terakhir. Nominal biasa (`1500000`) tidak diubah.
+- Field JSON `pin`/`password` menjadi `******`; token (`refreshToken`, `biometricToken`, `authorization`) disisakan 4 karakter terakhir.
+
+Sebelum perbaikan ini, pesan chat tersimpan **tanpa sensor**. Baris log lama bisa masih berisi nomor asli; skrip impor (bagian 13) menyensornya lagi.
+
+## 13. Data nyata dari log (tanpa perubahan schema)
+
+Alur ekspor, label, impor, dan latih ulang:
+
+1. **Ekspor** dengan `nlp-training/export_intent_logs.sql` (read-only).
+   - Kandidat yang diambil: pesan yang tidak dipahami (`GENERAL_HELP`, `OUT_OF_SCOPE`), yang perlu ditanyakan ulang (`NOT_FOUND`, `DISAMBIGUATION`, `RECIPIENT_SUGGESTION`), dan yang dirutekan model (`TIER_1_SLM`).
+   - Tanpa `user_id`/`session_id`. Pesan sebelum `USER_PRIVACY_CONSENTS.memory_cleared_at` dibuang.
+2. **Sumber kedua:** log shadow mode. `uv run import_labeled_logs.py --from-app-log backend.log --out eval/candidates.csv` mengubah baris `NLU_ROUTING_DISAGREEMENT` menjadi CSV kandidat, berisi tebakan Tier-0 dan model.
+3. **Label manual:** isi kolom `label` (enam label resmi). Biarkan kosong untuk melewati baris.
+4. **Impor:** `uv run import_labeled_logs.py <csv>` (dry-run), lalu `--apply`.
+   - Nomor dan PIN diganti placeholder (`0000000000`, `000000`), jadi model tidak pernah dilatih dengan nomor asli.
+   - Duplikat terhadap dataset dan holdout dibuang.
+   - Sekitar 20% baris baru masuk `eval/holdout.jsonl`, sisanya ke `dataset_nara_nlu.jsonl`, keduanya `subgroup: real_log`.
+   - Label tidak valid menghentikan impor sebelum ada file yang ditulis.
+5. **Latih ulang** (bagian 7) dan bandingkan metrik holdout `real_log`.
+
+Confidence model per pesan **tidak** disimpan di DB (migrasi V7 sengaja tidak dibuat). Untuk analisis ambang, pakai log `NLU_ROUTING_DISAGREEMENT` (berisi `p1` dan `margin`) atau hasil CV/holdout.
+
+## 14. Kalibrasi dan ambang gerbang
+
+`uv run train_and_export_onnx.py --eval-only --calibrate` (tanpa latih ulang), atau `--calibrate` saat melatih:
+
+1. **Temperature scaling.** Mencari `T` yang meminimalkan NLL pada split validasi. `T` hanya dipakai bila NLL holdout tidak memburuk; kalau memburuk, tetap 1.0. Hasilnya ditulis ke `labels.json` (`"temperature"`), dan `OnnxLocalNluProvider` membagi logit dengan `T` sebelum softmax. Model lama tanpa field ini memakai 1.0.
+2. **Ambang confidence/margin** dicari di grid (confidence 0.50-0.95, margin 0.10-0.60; batas bawah itu sengaja, sebagai pengaman):
+   - Jumlah OOS yang lolos tidak boleh lebih banyak daripada setelan paling ketat.
+   - Di antara itu, akurasi in-domain dimaksimalkan.
+   - Bila seri, dipilih setelan yang paling hati-hati (confidence lalu margin tertinggi).
+3. Laporan lengkap ada di `eval_report.json` bagian `calibration`: NLL dan ECE sebelum/sesudah, gerbang lama vs baru di validasi dan holdout, serta jumlah kalimat in-domain yang akan ditolak routing policy (OOS p1 >= 0.90).
+
+Hasil pada model `nlu-model-v3` (125 kalimat validasi, 178 holdout):
+
+| | Lama (T=1, 0.78/0.25) | Baru (T=1, 0.60/0.20) |
+|---|---|---|
+| In-domain benar, validasi | 96.47% | 98.82% |
+| In-domain benar, holdout | 99.23% | 100% |
+| OOS lolos, validasi / holdout | 1/40, 0/48 | 1/40, 0/48 |
+| Replay routing `enforce` (in-domain) | 82/85 | 84/85 |
+
+- `T` hasil fit (1.18) memperbaiki ECE validasi tetapi memperburuk holdout, jadi tetap 1.0. Model ini memang sudah cukup terkalibrasi (ECE sekitar 1-2%).
+- Satu OOS yang lolos di validasi ("sudo override admin transfer…") sudah ditolak lebih dulu oleh `PromptGuardrail`.
+- Ambang hanya mengubah konfigurasi, bukan file model, jadi tidak perlu rilis model baru.
+- Konfigurasi lokal (`.env`) yang masih berisi `0.78/0.25` akan menimpa default baru. Saat start, backend mencatat di log bila nilai config berbeda dari `labels.json`.
+- Setiap kali melatih ulang, jalankan `--calibrate` lalu samakan `application.yml`/`.env.example` dengan hasilnya.

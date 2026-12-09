@@ -12,18 +12,19 @@
     "oos_false_positive_rate": 0.025
   },
   "dual_gated_onnx_metrics": {
-    "confidence_threshold": 0.78,
-    "margin_threshold": 0.25,
-    "accuracy": 0.968,
-    "macro_f1": 0.9675,
-    "in_domain_accuracy": 0.9647,
+    "temperature": 1.0,
+    "confidence_threshold": 0.6,
+    "margin_threshold": 0.2,
+    "accuracy": 0.984,
+    "macro_f1": 0.9849,
+    "in_domain_accuracy": 0.9882,
     "oos_false_positives": 1,
     "oos_total": 40,
     "oos_false_positive_rate": 0.025
   },
   "latency_cpu_ms": {
-    "p50": 34.45,
-    "p95": 48.96
+    "p50": 31.45,
+    "p95": 41.32
   },
   "per_class_report": {
     "TRANSFER": {
@@ -46,33 +47,33 @@
     },
     "SPENDING_ANOMALY": {
       "precision": 1.0,
-      "recall": 0.9230769230769231,
-      "f1-score": 0.96,
+      "recall": 1.0,
+      "f1-score": 1.0,
       "support": 13.0
     },
     "QUEST_PROGRESS": {
       "precision": 1.0,
-      "recall": 0.9230769230769231,
-      "f1-score": 0.96,
+      "recall": 1.0,
+      "f1-score": 1.0,
       "support": 13.0
     },
     "OUT_OF_SCOPE": {
-      "precision": 0.9512195121951219,
+      "precision": 1.0,
       "recall": 0.975,
-      "f1-score": 0.9629629629629629,
+      "f1-score": 0.9873417721518988,
       "support": 40.0
     },
-    "accuracy": 0.968,
+    "accuracy": 0.984,
     "macro avg": {
-      "precision": 0.9753993304638929,
-      "recall": 0.9614203778677463,
-      "f1-score": 0.9675374570612666,
+      "precision": 0.9835294117647059,
+      "recall": 0.9870614035087719,
+      "f1-score": 0.9849339252594226,
       "support": 125.0
     },
     "weighted avg": {
-      "precision": 0.9691808321377331,
-      "recall": 0.968,
-      "f1-score": 0.9679228848143134,
+      "precision": 0.9847905882352941,
+      "recall": 0.984,
+      "f1-score": 0.9840441037547728,
       "support": 125.0
     }
   },
@@ -113,17 +114,17 @@
       0,
       0,
       0,
-      12,
+      13,
       0,
-      1
+      0
     ],
     [
       0,
       0,
       0,
       0,
-      12,
-      1
+      13,
+      0
     ],
     [
       0,
@@ -447,9 +448,9 @@
   ],
   "holdout_metrics": {
     "samples": 178,
-    "accuracy": 0.9944,
-    "macro_f1": 0.994,
-    "in_domain_accuracy": 0.9923,
+    "accuracy": 1.0,
+    "macro_f1": 1.0,
+    "in_domain_accuracy": 1.0,
     "oos_false_positives": 0,
     "oos_total": 48,
     "oos_false_positive_rate": 0.0,
@@ -460,19 +461,66 @@
       "gibberish": "2/2",
       "injection": "6/6",
       "long_amount": "8/8",
-      "plain": "88/89",
+      "plain": "89/89",
       "slang": "8/8",
       "stt_style": "4/4",
       "typo": "19/19"
     }
   },
-  "holdout_errors": [
-    {
-      "text": "streak login ku masih aman gak",
-      "expected": "QUEST_PROGRESS",
-      "predicted": "OUT_OF_SCOPE",
-      "p1": 0.6942,
-      "subgroup": "plain"
+  "holdout_errors": [],
+  "calibration": {
+    "fitted_on": "validation split",
+    "temperature_fitted": 1.182,
+    "temperature": 1.0,
+    "temperature_adopted": false,
+    "confidence_threshold": 0.6,
+    "margin_threshold": 0.2,
+    "previous": {
+      "temperature": 1.0,
+      "confidence_threshold": 0.78,
+      "margin_threshold": 0.25
+    },
+    "val": {
+      "nll": {
+        "t1": 0.087,
+        "t_fitted": 0.083
+      },
+      "ece": {
+        "t1": 0.0188,
+        "t_fitted": 0.0151
+      },
+      "previous_gate": {
+        "in_domain_accuracy": 0.9647,
+        "oos_false_positives": 1,
+        "oos_total": 40
+      },
+      "chosen_gate": {
+        "in_domain_accuracy": 0.9882,
+        "oos_false_positives": 1,
+        "oos_total": 40
+      },
+      "in_domain_rejected_as_confident_oos": 0
+    },
+    "holdout": {
+      "nll": {
+        "t1": 0.0149,
+        "t_fitted": 0.0214
+      },
+      "ece": {
+        "t1": 0.0096,
+        "t_fitted": 0.0156
+      },
+      "previous_gate": {
+        "in_domain_accuracy": 0.9923,
+        "oos_false_positives": 0,
+        "oos_total": 48
+      },
+      "chosen_gate": {
+        "in_domain_accuracy": 1.0,
+        "oos_false_positives": 0,
+        "oos_total": 48
+      },
+      "in_domain_rejected_as_confident_oos": 0
     }
-  ]
+  }
 }
