@@ -8,7 +8,12 @@ import id.bni.nara.common.exception.GlobalExceptionHandler;
 import id.bni.nara.common.exception.error.BusinessException;
 import id.bni.nara.module.accounts.repository.AccountRepository;
 import id.bni.nara.module.auth.service.PinVerificationService;
+import id.bni.nara.module.gamification.service.GamificationService;
 import id.bni.nara.module.gamification.service.QuestSyncService;
+import id.bni.nara.module.insights.service.InsightsService;
+import id.bni.nara.module.privacy.service.PrivacyService;
+import id.bni.nara.module.transactions.mapper.TransactionMapper;
+import id.bni.nara.module.transactions.repository.AccountLedgerEntryRepository;
 import id.bni.nara.module.transactions.service.TransactionsService;
 import id.bni.nara.module.transfers.mapper.TransferMapper;
 import id.bni.nara.module.transfers.model.constants.TransferDraftStateEnum;
@@ -22,6 +27,7 @@ import id.bni.nara.module.transfers.repository.projection.TransferDraftStateProj
 import id.bni.nara.module.transfers.service.TransferLedgerService;
 import id.bni.nara.module.transfers.service.TransferRecipientService;
 import id.bni.nara.module.transfers.service.TransfersService;
+import id.bni.nara.module.wrapped.service.WrappedService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -39,6 +45,7 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.format.DateTimeParseException;
@@ -56,7 +63,7 @@ import static org.mockito.Mockito.when;
 class BackendAuditFixesUnitTest {
 
     @Mock
-    private JdbcTemplate jdbcTemplate;
+    private AccountLedgerEntryRepository accountLedgerEntryRepository;
 
     @Mock
     private AccountRepository accountRepository;
@@ -167,11 +174,39 @@ class BackendAuditFixesUnitTest {
 
     @Test
     void transactionsGetHistory_rejectsMalformedMonthWithDateTimeParseException() {
-        TransactionsService transactionsService = new TransactionsService(jdbcTemplate, accountRepository);
+        TransactionsService transactionsService = new TransactionsService(
+                accountLedgerEntryRepository,
+                accountRepository,
+                new TransactionMapper()
+        );
 
-        assertThatThrownBy(() -> transactionsService.getHistory(
-                "usr_01", "2026-99", null, null, null, null, null, null
+        assertThatThrownBy(() -> transactionsService.getTransactionHistory(
+                "usr_01", "2026-99", null, null, null, null, null, null, null, null
         )).isInstanceOf(DateTimeParseException.class);
+    }
+
+    @Test
+    void wrappedAndInsights_rejectMalformedPeriodBeforeQueryingDatabase() {
+        JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
+        PrivacyService privacyService = mock(PrivacyService.class);
+        when(privacyService.isWrappedAllowed("usr_01")).thenReturn(true);
+
+        WrappedService wrappedService = new WrappedService(
+                jdbcTemplate,
+                privacyService,
+                mock(GamificationService.class),
+                new ObjectMapper()
+        );
+        InsightsService insightsService = new InsightsService(jdbcTemplate);
+
+        assertThatThrownBy(() -> wrappedService.getWrapped("usr_01", "2026-99"))
+                .isInstanceOf(DateTimeParseException.class);
+        assertThatThrownBy(() -> insightsService.getFinancialRecap("usr_01", "2026-99", null, null))
+                .isInstanceOf(DateTimeParseException.class);
+        assertThatThrownBy(() -> insightsService.getCategoryTransactions("usr_01", "FOOD_BEVERAGE", "2026-99", null, null))
+                .isInstanceOf(DateTimeParseException.class);
+
+        verifyNoInteractions(jdbcTemplate);
     }
 
     @Test

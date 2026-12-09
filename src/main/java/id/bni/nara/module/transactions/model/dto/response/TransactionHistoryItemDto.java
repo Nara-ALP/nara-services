@@ -1,5 +1,7 @@
 package id.bni.nara.module.transactions.model.dto.response;
 
+import java.math.BigDecimal;
+
 public record TransactionHistoryItemDto(
         String id,
         String accountId,
@@ -11,5 +13,5 @@ public record TransactionHistoryItemDto(
         String status,
         String statusLabel,
         String type,
-        long amount
+        BigDecimal amount
 ) {}

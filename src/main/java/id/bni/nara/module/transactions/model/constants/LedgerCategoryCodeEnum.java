@@ -1,4 +1,4 @@
-package id.bni.nara.module.transfers.model.constants;
+package id.bni.nara.module.transactions.model.constants;
 
 public enum LedgerCategoryCodeEnum {
     OUTGOING_TRANSFER,

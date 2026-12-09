@@ -10,7 +10,7 @@ import id.bni.nara.module.accounts.repository.AccountRepository;
 import id.bni.nara.module.auth.service.PinVerificationService;
 import id.bni.nara.module.gamification.service.QuestSyncService;
 import id.bni.nara.module.transfers.mapper.TransferMapper;
-import id.bni.nara.module.transfers.model.constants.LedgerCategoryCodeEnum;
+import id.bni.nara.module.transactions.model.constants.LedgerCategoryCodeEnum;
 import id.bni.nara.module.transfers.model.constants.TransferDraftStateEnum;
 import id.bni.nara.module.transfers.model.constants.TransferErrorDetailKeyEnum;
 import id.bni.nara.module.transfers.model.constants.TransferErrorEnum;
