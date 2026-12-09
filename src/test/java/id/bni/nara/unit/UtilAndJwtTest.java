@@ -42,6 +42,6 @@ class UtilAndJwtTest {
 
         String raw = "{\"identifier\":\"nara\",\"pin\":\"123456\",\"refreshToken\":\"abc\"}";
         String redacted = PiiRedactionLoggingFilter.redact(raw);
-        assertThat(redacted).doesNotContain("123456").doesNotContain("\"abc\"").contains("[REDACTED]");
+        assertThat(redacted).doesNotContain("123456").doesNotContain("\"abc\"").contains("\"pin\":\"******\"");
     }
 }

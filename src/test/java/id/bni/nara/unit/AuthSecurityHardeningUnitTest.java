@@ -10,6 +10,7 @@ import id.bni.nara.common.util.WibTimeUtil;
 import id.bni.nara.module.auth.model.constants.UserRoleEnum;
 import id.bni.nara.module.auth.model.constants.UserStatusEnum;
 import id.bni.nara.module.auth.model.dto.request.BiometricLoginRequest;
+import id.bni.nara.module.auth.model.dto.request.LoginRequest;
 import id.bni.nara.module.auth.model.dto.request.RefreshTokenRequest;
 import id.bni.nara.module.auth.model.entity.AppUser;
 import id.bni.nara.module.auth.model.entity.AuthSession;
@@ -224,6 +225,22 @@ class AuthSecurityHardeningUnitTest {
 
         verify(userCredentialRepository, never()).findAll();
         verify(userCredentialRepository).findByBiometricTokenHash(candidateHash);
+    }
+
+    @Test
+    void loginReturnsGenericInvalidCredentialsForLockedOrClosedAccount() {
+        AppUser lockedUser = activeUser("usr_01");
+        lockedUser.setStatus(UserStatusEnum.LOCKED.name());
+        when(appUserRepository.findByEmailIgnoreCase("nara.demo@example.com"))
+                .thenReturn(Optional.of(lockedUser));
+
+        assertThatThrownBy(() -> authService.login(
+                new LoginRequest("nara.demo@example.com", "123456", "dev-01"), "127.0.0.1"))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).getErrorCode())
+                .isEqualTo(ErrorCodeEnum.INVALID_CREDENTIALS);
+
+        verify(pinVerificationService, never()).verifyPinOrThrow(any(), any(), any(), any(), any(), eq(true));
     }
 
     @Test

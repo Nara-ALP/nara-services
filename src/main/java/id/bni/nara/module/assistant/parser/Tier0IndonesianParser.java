@@ -1,10 +1,16 @@
 package id.bni.nara.module.assistant.parser;
 
+import id.bni.nara.common.util.FuzzyMatchUtil;
+import id.bni.nara.common.util.IndonesianNumberParser;
 import id.bni.nara.common.util.WibTimeUtil;
 import org.springframework.stereotype.Component;
 
+import java.time.OffsetDateTime;
 import java.time.YearMonth;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -22,14 +28,39 @@ public class Tier0IndonesianParser {
         UNKNOWN
     }
 
+    /**
+     * Mutation query filters. {@code period} (YYYY-MM) is used for month questions. When the user asks
+     * for a shorter window ("hari ini", "kemarin", "minggu ini", "7 hari terakhir") {@code startInclusive}
+     * is set (and {@code endExclusive} when the window is closed), following the presets of the
+     * transactions module (TransactionsService: TODAY, LAST_7_DAYS, LAST_30_DAYS, LAST_3_MONTHS).
+     */
     public record ParsedMutationCriteria(
             String period,
             String periodLabel,
             String categoryCode,
             String categoryLabel,
             String keywordFilter,
-            boolean isIncomeQuery
-    ) {}
+            boolean isIncomeQuery,
+            OffsetDateTime startInclusive,
+            OffsetDateTime endExclusive
+    ) {
+        public ParsedMutationCriteria(String period, String periodLabel, String categoryCode,
+                                      String categoryLabel, String keywordFilter, boolean isIncomeQuery) {
+            this(period, periodLabel, categoryCode, categoryLabel, keywordFilter, isIncomeQuery, null, null);
+        }
+
+        public boolean hasDateRange() {
+            return startInclusive != null;
+        }
+
+        ParsedMutationCriteria withRange(String newPeriod, String label, OffsetDateTime start, OffsetDateTime end) {
+            return new ParsedMutationCriteria(newPeriod, label, categoryCode, categoryLabel, keywordFilter,
+                    isIncomeQuery, start, end);
+        }
+    }
+
+    private record DateWindow(String label, OffsetDateTime start, OffsetDateTime end) {
+    }
 
     public record Tier0Result(
             ParsedAction action,
@@ -40,30 +71,18 @@ public class Tier0IndonesianParser {
             ParsedMutationCriteria mutationCriteria
     ) {}
 
-    private static final Map<String, Long> SPOKEN_DIGITS = Map.of(
-            "dua", 2L, "tiga", 3L, "empat", 4L, "lima", 5L,
-            "enam", 6L, "tujuh", 7L, "delapan", 8L, "sembilan", 9L
-    );
-
-    private static final Pattern SPOKEN_MATCH = Pattern.compile(
-            "\\b(dua|tiga|empat|lima|enam|tujuh|delapan|sembilan)\\s+(ratus\\s+ribu|puluh\\s+ribu|juta|ratus)\\b"
-    );
     private static final Pattern UNIT_AMOUNT = Pattern.compile(
             "(?:rp\\s*)?(\\d+(?:[.,]\\d+)?)\\s*(rb|ribu|k|jt|juta)\\b"
     );
     private static final Pattern PLAIN_AMOUNT = Pattern.compile(
             "(?:rp\\s*)?(\\d{1,3}(?:\\.\\d{3})+|\\d{4,11})\\b"
     );
-    private static final Pattern SPOKEN_CLEANUP = Pattern.compile(
-            "\\b(?:setengah\\s+juta|sejuta|seratus\\s+ribu|gopek|cepek|gocap|(?:dua|tiga|empat|lima|enam|tujuh|delapan|sembilan)\\s+(?:ratus\\s+ribu|puluh\\s+ribu|juta|ratus))\\b",
-            Pattern.CASE_INSENSITIVE
-    );
     private static final Pattern FILLER_WORDS = Pattern.compile(
-            "\\b(mau|tolong|coba|dong|ya|sebesar|senilai|nominal|rupiah)\\b",
+            "\\b(mau|tolong|coba|dong|ya|yah|aja|deh|sih|nih|dulu|sekarang|sebesar|senilai|nominal|rupiah)\\b",
             Pattern.CASE_INSENSITIVE
     );
     private static final Pattern RECIPIENT_KE = Pattern.compile(
-            "(?:transfer|kirim|tf)?\\s*(?:ke|buat|untuk)\\s+([a-zA-Z\\s]{2,30})",
+            "(?:transfer|kirim|tf|trf)?\\s*(?:ke|buat|untuk)\\s+([a-zA-Z\\s]{2,30})",
             Pattern.CASE_INSENSITIVE
     );
 
@@ -71,24 +90,120 @@ public class Tier0IndonesianParser {
     private static final Pattern P_SPLIT = Pattern.compile("\\b(split\\s*bill|patungan|bagi\\s*tagihan)\\b");
     private static final Pattern P_RECUR = Pattern.compile("\\b(ingatkan|jadwal|jadwalkan|jadwalin|rutin|tiap\\s+tanggal|setiap\\s+tanggal|tiap\\s+bulan|setiap\\s+bulan|tiap\\s+minggu)\\b");
     private static final Pattern P_ANOMALY = Pattern.compile("\\b(bengkak|boros|lonjakan|melonjak|anomali|kenapa.*naik|kenapa.*banyak|kebocoran)\\b");
-    private static final Pattern P_MUTATION = Pattern.compile("\\b(habis berapa|berapa|pengeluaran|pemasukan|mutasi|transaksi|jajan|riwayat|cek)\\b");
-    private static final Pattern P_TX_VERB = Pattern.compile("\\b(transfer|kirim|tf|isi|topup|top-up|bayar)\\b");
-    private static final Pattern P_TOPUP_VERB = Pattern.compile("\\b(isi|topup|top-up|top up|bayar)\\b");
+    /** Words that alone mean "show me my transactions". */
+    private static final Pattern P_MUTATION_STRONG = Pattern.compile(
+            "\\b(habis berapa|pengeluaran\\w*|pemasukan\\w*|mutasi|transaksi|jajan|riwayat|uang masuk|uang keluar)\\b");
+    /** Words that only count together with a money word: "berapa jarak ke bulan" is not a mutation query. */
+    private static final Pattern P_MUTATION_WEAK = Pattern.compile("\\b(berapa|cek)\\b");
+    private static final Pattern P_MONEY_CONTEXT = Pattern.compile(
+            "\\b(uang|duit|duitku|saldo|gaji|belanja|belanjaan|beli|kopi|ngopi|makan|makanan|minuman|transport|bensin|ojek"
+                    + "|kategori|rekening|tabungan|dompet|hiburan|langganan|tagihan|listrik|pulsa|kuota|keuangan|kas"
+                    + "|ewallet|e-wallet|gopay|ovo|linkaja)\\b");
+    private static final Pattern P_TX_VERB = Pattern.compile("\\b(transfer(?:in|kan)?|kirim(?:in|kan)?|tf|trf|isi|topup|top-up|bayar)\\b");
+    // "bayar" is deliberately not here: "bayar utang ke hendra 400k" is a transfer, and "bayar" + an
+    // e-wallet name is still caught by P_EWALLET_NAME.
+    private static final Pattern P_TOPUP_VERB = Pattern.compile("\\b(isi|topup|top-up|top up)\\b");
     private static final Pattern P_EWALLET_NAME = Pattern.compile("\\b(gopay|ovo|linkaja|ewallet|e-wallet)\\b");
-    private static final Pattern P_TRANSFER = Pattern.compile("\\b(transfer|kirim|tf)\\b");
+    private static final Pattern P_TRANSFER = Pattern.compile("\\b(transfer(?:in|kan)?|kirim(?:in|kan)?|tf|trf)\\b");
+
+    /**
+     * Intent keywords eligible for typo correction. Deliberately excludes amount words
+     * ("juta", "ribu"), month names, and short tokens, so a name like "Juna" is never turned
+     * into an amount and "tf"/"isi" are never guessed.
+     */
+    private static final Set<String> TYPO_LEXICON = Set.of(
+            "transfer", "transferin", "transferkan", "kirim", "kirimin", "kirimkan",
+            "topup", "gopay", "linkaja", "ewallet", "bayar",
+            "mutasi", "pengeluaran", "pemasukan", "riwayat", "transaksi", "berapa",
+            "quest", "tantangan", "progres", "lencana", "voucher", "reward", "hadiah",
+            "bengkak", "boros", "lonjakan", "melonjak", "anomali", "kebocoran",
+            "patungan", "jadwalkan", "ingatkan"
+    );
+    private static final Pattern WORD = Pattern.compile("\\p{L}+");
+    private static final Set<String> KNOWN_WORDS = loadKnownWords();
+
+    /**
+     * Whole words of the IndoBERT vocabulary (nlp-training/export_known_words.py). A token found here is a
+     * real word and is never "corrected": "tabungan" must not become "patungan", "beberapa" must not
+     * become "berapa". Missing resource only disables this guard, it never breaks parsing.
+     */
+    private static Set<String> loadKnownWords() {
+        try (var in = Tier0IndonesianParser.class.getResourceAsStream("/nlu/known-words.txt")) {
+            if (in == null) {
+                return Set.of();
+            }
+            Set<String> words = new java.util.HashSet<>();
+            for (String line : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\\R")) {
+                if (!line.isBlank()) {
+                    words.add(line.trim());
+                }
+            }
+            return Set.copyOf(words);
+        } catch (java.io.IOException ex) {
+            return Set.of();
+        }
+    }
+    private static final Pattern RECIPIENT_MARKER = Pattern.compile("(?:ke|buat|untuk|kepada)");
 
     public Tier0Result parse(String message) {
         if (message == null || message.isBlank()) {
             return new Tier0Result(ParsedAction.UNKNOWN, null, null, null, null, null);
         }
         String trimmed = message.trim();
-        ParsedAction action = detectAction(trimmed);
+        // Keyword typos are corrected for intent detection and keyword-driven slots only. Amount and
+        // recipient extraction keep the user's original text so names are never "corrected".
+        String normalized = normalizeTypos(trimmed);
+        return slotsFor(detectAction(normalized), trimmed);
+    }
+
+    /**
+     * Slots (amount, recipient, e-wallet, mutation criteria) as they would be read if {@code action} is
+     * the intent. Lets the router re-read a message after the model changed the intent: the amount is
+     * independent of the intent, the rest is extracted for the new one.
+     */
+    public Tier0Result slotsFor(ParsedAction action, String message) {
+        String trimmed = message.trim();
+        String normalized = normalizeTypos(trimmed);
         Long amount = parseIndonesianAmount(trimmed);
         String recipient = action == ParsedAction.TRANSFER ? extractRecipientQuery(trimmed) : null;
-        String provider = action == ParsedAction.TOPUP_EWALLET ? extractEwalletProvider(trimmed) : null;
-        String hint = action == ParsedAction.TOPUP_EWALLET ? extractEwalletHint(trimmed) : null;
-        ParsedMutationCriteria mut = action == ParsedAction.MUTATION_QUERY ? parseMutationCriteria(trimmed) : null;
+        String provider = action == ParsedAction.TOPUP_EWALLET ? extractEwalletProvider(normalized) : null;
+        String hint = action == ParsedAction.TOPUP_EWALLET ? extractEwalletHint(normalized) : null;
+        ParsedMutationCriteria mut = action == ParsedAction.MUTATION_QUERY ? parseMutationCriteria(normalized) : null;
         return new Tier0Result(action, amount, recipient, provider, hint, mut);
+    }
+
+    /**
+     * Replaces near-miss intent keywords ("trasnfer", "kirm", "gopya", "mutsi") with their canonical
+     * form. A token is corrected only when it is >= 4 letters, is not a lexicon word, is not a known
+     * Indonesian word ({@link #KNOWN_WORDS}), is not in the recipient slot (right after
+     * ke/buat/untuk/kepada), shares its first letter with the keyword, and exactly one keyword lies
+     * within 1 edit (2 edits for tokens of 9+ letters). Output is lowercase.
+     */
+    public String normalizeTypos(String message) {
+        if (message == null || message.isBlank()) {
+            return message;
+        }
+        String lower = message.toLowerCase();
+        Matcher m = WORD.matcher(lower);
+        StringBuilder out = new StringBuilder(lower.length());
+        String prevWord = null;
+        while (m.find()) {
+            String token = m.group();
+            String replacement = token;
+            boolean recipientSlot = prevWord != null && RECIPIENT_MARKER.matcher(prevWord).matches();
+            if (!recipientSlot && token.length() >= 4
+                    && !TYPO_LEXICON.contains(token) && !KNOWN_WORDS.contains(token)) {
+                int maxDist = token.length() >= 9 ? 2 : 1;
+                Optional<String> fix = FuzzyMatchUtil.closestUnique(token, TYPO_LEXICON, maxDist);
+                if (fix.isPresent() && fix.get().charAt(0) == token.charAt(0)) {
+                    replacement = fix.get();
+                }
+            }
+            m.appendReplacement(out, Matcher.quoteReplacement(replacement));
+            prevWord = token;
+        }
+        m.appendTail(out);
+        return out.toString();
     }
 
     public ParsedAction detectAction(String message) {
@@ -97,7 +212,9 @@ public class Tier0IndonesianParser {
         if (P_SPLIT.matcher(lower).find()) return ParsedAction.SPLIT_BILL;
         if (P_RECUR.matcher(lower).find()) return ParsedAction.RECURRING;
         if (P_ANOMALY.matcher(lower).find()) return ParsedAction.SPENDING_ANOMALY;
-        if (P_MUTATION.matcher(lower).find() && !P_TX_VERB.matcher(lower).find()) {
+        boolean mutationSignal = P_MUTATION_STRONG.matcher(lower).find()
+                || (P_MUTATION_WEAK.matcher(lower).find() && P_MONEY_CONTEXT.matcher(lower).find());
+        if (mutationSignal && !P_TX_VERB.matcher(lower).find()) {
             return ParsedAction.MUTATION_QUERY;
         }
         if (P_TOPUP_VERB.matcher(lower).find() || P_EWALLET_NAME.matcher(lower).find()) {
@@ -107,24 +224,19 @@ public class Tier0IndonesianParser {
         return ParsedAction.UNKNOWN;
     }
 
+    /**
+     * Amount in rupiah from number words ("dua ratus lima puluh ribu", "gopek"), digit+unit ("500rb",
+     * "1,5 jt") or plain digits ("Rp 250.000"), checked in that order. Returns null when there is no
+     * amount, or when the words name two different amounts (the caller then asks the user).
+     */
     public Long parseIndonesianAmount(String text) {
         String normalized = text.toLowerCase().trim();
-        if (normalized.matches(".*\\bsetengah\\s+juta\\b.*")) return 500_000L;
-        if (normalized.matches(".*\\bsejuta\\b.*")) return 1_000_000L;
-        if (normalized.matches(".*\\bseratus\\s+ribu\\b.*")) return 100_000L;
-        if (normalized.matches(".*\\bgopek\\b.*")) return 500_000L;
-        if (normalized.matches(".*\\bcepek\\b.*")) return 100_000L;
-        if (normalized.matches(".*\\bgocap\\b.*")) return 50_000L;
 
-        Matcher sm = SPOKEN_MATCH.matcher(normalized);
-        if (sm.find()) {
-            Long mult = SPOKEN_DIGITS.get(sm.group(1));
-            String unit = sm.group(2).replaceAll("\\s+", " ");
-            if (mult != null) {
-                if ("juta".equals(unit)) return mult * 1_000_000L;
-                if ("ratus ribu".equals(unit) || "ratus".equals(unit)) return mult * 100_000L;
-                if ("puluh ribu".equals(unit)) return mult * 10_000L;
-            }
+        List<IndonesianNumberParser.Span> spoken = IndonesianNumberParser.findAmountSpans(normalized);
+        if (!spoken.isEmpty()) {
+            long first = spoken.getFirst().value();
+            boolean ambiguous = spoken.stream().anyMatch(sp -> sp.value() != first);
+            return ambiguous ? null : first;
         }
 
         Matcher um = UNIT_AMOUNT.matcher(normalized);
@@ -156,7 +268,7 @@ public class Tier0IndonesianParser {
 
     public String extractRecipientQuery(String message) {
         String cleaned = UNIT_AMOUNT.matcher(message).replaceAll("");
-        cleaned = SPOKEN_CLEANUP.matcher(cleaned).replaceAll("");
+        cleaned = IndonesianNumberParser.stripAmountPhrases(cleaned);
         cleaned = PLAIN_AMOUNT.matcher(cleaned).replaceAll("");
         cleaned = FILLER_WORDS.matcher(cleaned).replaceAll(" ").trim();
 
@@ -206,12 +318,57 @@ public class Tier0IndonesianParser {
     );
 
     public ParsedMutationCriteria parseMutationCriteria(String message) {
+        return parseMutationCriteria(message, WibTimeUtil.nowWib());
+    }
+
+    /** Same as {@link #parseMutationCriteria(String)} with an explicit clock, for tests. */
+    public ParsedMutationCriteria parseMutationCriteria(String message, OffsetDateTime nowWib) {
         String lower = message.toLowerCase();
-        YearMonth currentYm = YearMonth.now(WibTimeUtil.WIB_ZONE);
+        ParsedMutationCriteria base = monthCriteria(lower, YearMonth.from(nowWib));
+        DateWindow window = dateWindow(lower, nowWib);
+        if (window == null) {
+            return base;
+        }
+        String period = YearMonth.from(window.start().atZoneSameInstant(WibTimeUtil.WIB_ZONE)).toString();
+        return base.withRange(period, window.label(), window.start(), window.end());
+    }
+
+    /**
+     * Short windows, checked before month names. Mirrors the transactions module presets: "hari ini" is
+     * today from 00:00 WIB, "N hari terakhir" is now minus N days. Weeks start on Monday.
+     */
+    private static DateWindow dateWindow(String lower, OffsetDateTime now) {
+        OffsetDateTime today = now.toLocalDate().atStartOfDay(WibTimeUtil.WIB_ZONE).toOffsetDateTime();
+        OffsetDateTime monday = today.minusDays(now.getDayOfWeek().getValue() - 1L);
+        if (lower.matches(".*\\bhari ini\\b.*")) {
+            return new DateWindow("hari ini", today, null);
+        }
+        if (lower.matches(".*\\bkemarin\\b.*") && !lower.matches(".*\\bbulan kemarin\\b.*")) {
+            return new DateWindow("kemarin", today.minusDays(1), today);
+        }
+        if (lower.matches(".*\\b(minggu|pekan) (lalu|kemarin)\\b.*")) {
+            return new DateWindow("minggu lalu", monday.minusWeeks(1), monday);
+        }
+        if (lower.matches(".*\\b(minggu|pekan) ini\\b.*")) {
+            return new DateWindow("minggu ini", monday, null);
+        }
+        if (lower.matches(".*\\b(7|tujuh) hari\\b.*|.*\\bseminggu (terakhir|belakangan)\\b.*")) {
+            return new DateWindow("7 hari terakhir", now.minusDays(7), null);
+        }
+        if (lower.matches(".*\\b(30|tiga puluh) hari\\b.*|.*\\bsebulan (terakhir|belakangan)\\b.*")) {
+            return new DateWindow("30 hari terakhir", now.minusDays(30), null);
+        }
+        if (lower.matches(".*\\b(3|tiga) bulan (terakhir|belakangan)\\b.*")) {
+            return new DateWindow("3 bulan terakhir", now.minusMonths(3), null);
+        }
+        return null;
+    }
+
+    private ParsedMutationCriteria monthCriteria(String lower, YearMonth currentYm) {
         String period = currentYm.toString();
         String periodLabel = WibTimeUtil.formatMonthLabel(period) + " (bulan ini)";
 
-        if (lower.matches(".*\\b(bulan lalu)\\b.*")) {
+        if (lower.matches(".*\\b(bulan lalu|bulan kemarin)\\b.*")) {
             YearMonth prev = currentYm.minusMonths(1);
             period = prev.toString();
             periodLabel = WibTimeUtil.formatMonthLabel(period) + " (bulan lalu)";

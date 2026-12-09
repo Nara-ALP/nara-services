@@ -1,37 +1,50 @@
 package id.bni.nara.module.transactions.service;
 
+import id.bni.nara.common.api.Pagination;
 import id.bni.nara.common.util.WibTimeUtil;
 import id.bni.nara.module.accounts.repository.AccountRepository;
-import id.bni.nara.module.insights.model.constants.TransactionMethodLabelEnum;
+import id.bni.nara.module.transactions.mapper.TransactionMapper;
+import id.bni.nara.module.transactions.model.constants.LedgerEntryStatusEnum;
+import id.bni.nara.module.transactions.model.constants.TransactionDateBoundaryEnum;
+import id.bni.nara.module.transactions.model.constants.TransactionDefaultEnum;
+import id.bni.nara.module.transactions.model.constants.TransactionErrorDetailKeyEnum;
+import id.bni.nara.module.transactions.model.constants.TransactionErrorEnum;
+import id.bni.nara.module.transactions.model.constants.TransactionMethodLabelEnum;
+import id.bni.nara.module.transactions.model.constants.TransactionPaginationPolicyEnum;
+import id.bni.nara.module.transactions.model.constants.TransactionPeriodPresetEnum;
+import id.bni.nara.module.transactions.model.dto.internal.TransactionDateRange;
+import id.bni.nara.module.transactions.model.dto.internal.TransactionHistoryPageResult;
 import id.bni.nara.module.transactions.model.dto.response.FundingSourceItemDto;
 import id.bni.nara.module.transactions.model.dto.response.TransactionHistoryDataDto;
 import id.bni.nara.module.transactions.model.dto.response.TransactionHistoryItemDto;
-import org.springframework.jdbc.core.JdbcTemplate;
+import id.bni.nara.module.transactions.repository.AccountLedgerEntryRepository;
+import id.bni.nara.module.transactions.repository.projection.TransactionHistoryProjection;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.YearMonth;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
+@Slf4j
 @Service
+@RequiredArgsConstructor
 public class TransactionsService {
 
-    private final JdbcTemplate jdbcTemplate;
+    private final AccountLedgerEntryRepository accountLedgerEntryRepository;
     private final AccountRepository accountRepository;
-
-    public TransactionsService(JdbcTemplate jdbcTemplate, AccountRepository accountRepository) {
-        this.jdbcTemplate = jdbcTemplate;
-        this.accountRepository = accountRepository;
-    }
+    private final TransactionMapper transactionMapper;
 
     @Transactional(readOnly = true)
-    public TransactionHistoryDataDto getHistory(
+    public TransactionHistoryPageResult getTransactionHistory(
             String userId,
             String month,
             String sourceIdsParam,
@@ -39,133 +52,166 @@ public class TransactionsService {
             String startDate,
             String endDate,
             String methodsParam,
-            String statusesParam
+            String statusesParam,
+            Integer page,
+            Integer size
     ) {
-        StringBuilder sql = new StringBuilder("""
-                SELECT e.id AS ledger_entry_id, e.account_id, e.entry_type, e.entry_code,
-                       e.merchant_name, e.description, e.amount, e.status, e.created_at,
-                       COALESCE(
-                           t.method_code,
-                           CASE WHEN e.ewallet_topup_id IS NOT NULL THEN 'EWALLET_TOPUP' ELSE e.entry_code END
-                       ) AS method_code
-                FROM ACCOUNT_LEDGER_ENTRIES e
-                JOIN ACCOUNTS a ON a.id = e.account_id
-                LEFT JOIN TRANSFERS t ON t.id = e.transfer_id
-                WHERE a.user_id = ?
-                """);
-        List<Object> params = new ArrayList<>();
-        params.add(userId);
+        Pageable pageable = resolvePageable(page, size);
+        List<String> sourceIds = parseSourceIds(sourceIdsParam);
+        List<String> statuses = parseStatuses(statusesParam);
+        List<String> methodCodes = parseMethodCodes(methodsParam);
+        TransactionDateRange dateRange = resolveDateRange(month, periodPreset, startDate, endDate);
 
-        List<String> sourceIds = splitCsv(sourceIdsParam);
-        if (!sourceIds.isEmpty()) {
-            sql.append(" AND e.account_id IN (")
-                    .append(String.join(",", Collections.nCopies(sourceIds.size(), "?")))
-                    .append(") ");
-            params.addAll(sourceIds);
-        }
+        boolean filterBySources = !sourceIds.isEmpty();
+        boolean filterByStatuses = !statuses.isEmpty();
+        boolean filterByMethods = !methodCodes.isEmpty();
+        List<String> sentinelList = List.of(TransactionDefaultEnum.EMPTY_FILTER_SENTINEL.getValue());
+        OffsetDateTime sentinelTime = TransactionDateBoundaryEnum.SENTINEL_EPOCH.getValue();
 
-        List<String> statuses = splitCsv(statusesParam);
-        if (!statuses.isEmpty()) {
-            sql.append(" AND e.status IN (")
-                    .append(String.join(",", Collections.nCopies(statuses.size(), "?")))
-                    .append(") ");
-            params.addAll(statuses.stream().map(String::toUpperCase).toList());
-        }
-
-        OffsetDateTime now = WibTimeUtil.nowWib();
-        if (periodPreset != null && !periodPreset.isBlank()) {
-            switch (periodPreset.toUpperCase()) {
-                case "TODAY" -> {
-                    OffsetDateTime start = now.toLocalDate().atStartOfDay(WibTimeUtil.WIB_ZONE).toOffsetDateTime();
-                    sql.append(" AND e.created_at >= ? ");
-                    params.add(Timestamp.from(start.toInstant()));
-                }
-                case "LAST_7_DAYS" -> {
-                    sql.append(" AND e.created_at >= ? ");
-                    params.add(Timestamp.from(now.minusDays(7).toInstant()));
-                }
-                case "LAST_30_DAYS" -> {
-                    sql.append(" AND e.created_at >= ? ");
-                    params.add(Timestamp.from(now.minusDays(30).toInstant()));
-                }
-                case "LAST_3_MONTHS" -> {
-                    sql.append(" AND e.created_at >= ? ");
-                    params.add(Timestamp.from(now.minusMonths(3).toInstant()));
-                }
-                case "CUSTOM" -> {
-                    if (startDate != null && !startDate.isBlank()) {
-                        OffsetDateTime s = LocalDate.parse(startDate.trim()).atStartOfDay(WibTimeUtil.WIB_ZONE).toOffsetDateTime();
-                        sql.append(" AND e.created_at >= ? ");
-                        params.add(Timestamp.from(s.toInstant()));
-                    }
-                    if (endDate != null && !endDate.isBlank()) {
-                        OffsetDateTime end = LocalDate.parse(endDate.trim()).plusDays(1).atStartOfDay(WibTimeUtil.WIB_ZONE).toOffsetDateTime();
-                        sql.append(" AND e.created_at < ? ");
-                        params.add(Timestamp.from(end.toInstant()));
-                    }
-                }
-                default -> { }
-            }
-        } else if (month != null && !month.isBlank()) {
-            String normalizedMonth = month.trim();
-            YearMonth.parse(normalizedMonth);
-            sql.append(" AND TO_CHAR(e.created_at AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM') = ? ");
-            params.add(normalizedMonth);
-        }
-
-        sql.append(" ORDER BY e.created_at DESC");
-
-        List<String> methodFilter = splitCsv(methodsParam).stream().map(String::toLowerCase).toList();
-        List<TransactionHistoryItemDto> allItems = jdbcTemplate.query(
-                sql.toString(),
-                (rs, rowNum) -> {
-                    OffsetDateTime createdAt = rs.getObject("created_at", OffsetDateTime.class);
-                    String status = rs.getString("status");
-                    String methodLabel = TransactionMethodLabelEnum.labelOf(rs.getString("method_code"));
-                    return new TransactionHistoryItemDto(
-                            "tx_" + rs.getLong("ledger_entry_id"),
-                            rs.getString("account_id"),
-                            WibTimeUtil.toIsoWib(createdAt),
-                            WibTimeUtil.formatDateGroupLabel(createdAt),
-                            rs.getString("description") != null ? rs.getString("description") : "Transaksi",
-                            rs.getString("merchant_name") != null ? rs.getString("merchant_name") : "-",
-                            methodLabel,
-                            status,
-                            switch (status) {
-                                case "SUCCESS" -> "Berhasil";
-                                case "PENDING" -> "Diproses";
-                                default -> "Gagal";
-                            },
-                            "CREDIT".equals(rs.getString("entry_type")) ? "INCOME" : "EXPENSE",
-                            rs.getBigDecimal("amount").longValue()
-                    );
-                },
-                params.toArray()
+        Page<TransactionHistoryProjection> historyPage = accountLedgerEntryRepository.findTransactionHistory(
+                userId,
+                filterBySources,
+                filterBySources ? sourceIds : sentinelList,
+                filterByStatuses,
+                filterByStatuses ? statuses : sentinelList,
+                filterByMethods,
+                filterByMethods ? methodCodes : sentinelList,
+                dateRange.hasStart(),
+                dateRange.hasStart() ? dateRange.startInclusive() : sentinelTime,
+                dateRange.hasEnd(),
+                dateRange.hasEnd() ? dateRange.endExclusive() : sentinelTime,
+                pageable
         );
 
-        List<TransactionHistoryItemDto> filteredItems = methodFilter.isEmpty()
-                ? allItems
-                : allItems.stream()
-                .filter(it -> methodFilter.contains(it.methodLabel().toLowerCase()))
+        List<TransactionHistoryItemDto> items = historyPage.getContent().stream()
+                .map(transactionMapper::toTransactionHistoryItemDto)
                 .toList();
 
-        List<FundingSourceItemDto> sources = new ArrayList<>();
-        accountRepository.findByUserIdOrderByIsPrimaryDescAccountNumberAsc(userId).forEach(acc ->
-                sources.add(new FundingSourceItemDto(
-                        acc.getId(), "SAVINGS", acc.getProductName(), acc.getAccountNumber()
-                ))
-        );
+        List<FundingSourceItemDto> availableSources = accountRepository
+                .findByUserIdOrderByIsPrimaryDescAccountNumberAsc(userId)
+                .stream()
+                .map(transactionMapper::toFundingSourceItemDto)
+                .toList();
 
-        return new TransactionHistoryDataDto(filteredItems, sources);
+        log.debug("[Transactions] Loaded {} of {} history items (page={}) and {} funding sources for userId={}",
+                items.size(), historyPage.getTotalElements(), pageable.getPageNumber(), availableSources.size(), userId);
+
+        return new TransactionHistoryPageResult(
+                new TransactionHistoryDataDto(items, availableSources),
+                Pagination.fromPage(historyPage)
+        );
     }
 
-    private List<String> splitCsv(String raw) {
-        if (raw == null || raw.isBlank()) {
+    private Pageable resolvePageable(Integer rawPage, Integer rawSize) {
+        int resolvedPage = rawPage != null ? rawPage : TransactionPaginationPolicyEnum.DEFAULT_PAGE.getValue();
+        int resolvedSize = rawSize != null ? rawSize : TransactionPaginationPolicyEnum.DEFAULT_SIZE.getValue();
+        int minSize = TransactionPaginationPolicyEnum.MIN_SIZE.getValue();
+        int maxSize = TransactionPaginationPolicyEnum.MAX_SIZE.getValue();
+
+        if (resolvedPage < 0 || resolvedSize < minSize || resolvedSize > maxSize) {
+            throw TransactionErrorEnum.INVALID_PAGINATION.toException(Map.of(
+                    TransactionErrorDetailKeyEnum.PAGE.getKey(), resolvedPage,
+                    TransactionErrorDetailKeyEnum.SIZE.getKey(), resolvedSize
+            ));
+        }
+        return PageRequest.of(resolvedPage, resolvedSize);
+    }
+
+    private List<String> parseSourceIds(String rawSourceIds) {
+        String allFilter = TransactionDefaultEnum.ALL_FILTER.getValue();
+        return splitCsv(rawSourceIds).stream()
+                .filter(sourceId -> !allFilter.equalsIgnoreCase(sourceId))
+                .toList();
+    }
+
+    private List<String> parseStatuses(String rawStatuses) {
+        return splitCsv(rawStatuses).stream()
+                .map(rawStatus -> LedgerEntryStatusEnum.fromCode(rawStatus)
+                        .orElseThrow(() -> TransactionErrorEnum.UNSUPPORTED_TRANSACTION_STATUS.toException(
+                                Map.of(TransactionErrorDetailKeyEnum.STATUS.getKey(), rawStatus)))
+                        .name())
+                .toList();
+    }
+
+    private List<String> parseMethodCodes(String rawMethods) {
+        return splitCsv(rawMethods).stream()
+                .flatMap(token -> TransactionMethodLabelEnum.resolveFilterCodes(token).stream())
+                .distinct()
+                .toList();
+    }
+
+    private TransactionDateRange resolveDateRange(
+            String month,
+            String periodPreset,
+            String startDate,
+            String endDate
+    ) {
+        if (periodPreset != null && !periodPreset.isBlank()) {
+            TransactionPeriodPresetEnum preset = TransactionPeriodPresetEnum.fromCode(periodPreset)
+                    .orElseThrow(() -> TransactionErrorEnum.UNSUPPORTED_PERIOD_PRESET.toException(
+                            Map.of(TransactionErrorDetailKeyEnum.PERIOD_PRESET.getKey(), periodPreset.trim())));
+            return resolvePresetDateRange(preset, startDate, endDate);
+        }
+        if (month != null && !month.isBlank()) {
+            YearMonth parsedMonth = YearMonth.parse(month.trim());
+            OffsetDateTime startOfMonth = parsedMonth.atDay(1).atStartOfDay(WibTimeUtil.WIB_ZONE).toOffsetDateTime();
+            OffsetDateTime startOfNextMonth = parsedMonth.plusMonths(1).atDay(1)
+                    .atStartOfDay(WibTimeUtil.WIB_ZONE)
+                    .toOffsetDateTime();
+            return new TransactionDateRange(startOfMonth, startOfNextMonth);
+        }
+        return TransactionDateRange.unbounded();
+    }
+
+    private TransactionDateRange resolvePresetDateRange(
+            TransactionPeriodPresetEnum preset,
+            String startDate,
+            String endDate
+    ) {
+        OffsetDateTime now = WibTimeUtil.nowWib();
+        return switch (preset) {
+            case TODAY -> new TransactionDateRange(
+                    now.toLocalDate().atStartOfDay(WibTimeUtil.WIB_ZONE).toOffsetDateTime(),
+                    null
+            );
+            case LAST_7_DAYS -> new TransactionDateRange(now.minusDays(7), null);
+            case LAST_30_DAYS -> new TransactionDateRange(now.minusDays(30), null);
+            case LAST_3_MONTHS -> new TransactionDateRange(now.minusMonths(3), null);
+            case CUSTOM -> resolveCustomDateRange(startDate, endDate);
+        };
+    }
+
+    private TransactionDateRange resolveCustomDateRange(String rawStartDate, String rawEndDate) {
+        LocalDate parsedStart = rawStartDate != null && !rawStartDate.isBlank()
+                ? LocalDate.parse(rawStartDate.trim())
+                : null;
+        LocalDate parsedEnd = rawEndDate != null && !rawEndDate.isBlank()
+                ? LocalDate.parse(rawEndDate.trim())
+                : null;
+
+        if (parsedStart != null && parsedEnd != null && parsedStart.isAfter(parsedEnd)) {
+            throw TransactionErrorEnum.INVALID_DATE_RANGE.toException(Map.of(
+                    TransactionErrorDetailKeyEnum.START_DATE.getKey(), parsedStart.toString(),
+                    TransactionErrorDetailKeyEnum.END_DATE.getKey(), parsedEnd.toString()
+            ));
+        }
+
+        OffsetDateTime startInclusive = parsedStart != null
+                ? parsedStart.atStartOfDay(WibTimeUtil.WIB_ZONE).toOffsetDateTime()
+                : null;
+        OffsetDateTime endExclusive = parsedEnd != null
+                ? parsedEnd.plusDays(1).atStartOfDay(WibTimeUtil.WIB_ZONE).toOffsetDateTime()
+                : null;
+        return new TransactionDateRange(startInclusive, endExclusive);
+    }
+
+    private List<String> splitCsv(String rawValue) {
+        if (rawValue == null || rawValue.isBlank()) {
             return List.of();
         }
-        return Arrays.stream(raw.split(","))
+        return Arrays.stream(rawValue.split(TransactionDefaultEnum.CSV_DELIMITER.getValue()))
                 .map(String::trim)
-                .filter(s -> !s.isEmpty())
+                .filter(token -> !token.isEmpty())
                 .toList();
     }
 }

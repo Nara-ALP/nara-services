@@ -54,7 +54,9 @@ public class AuthService {
         AppUser user = appUserRepository.findByEmailIgnoreCase(request.email().trim())
                 .orElseThrow(() -> new BusinessException(ErrorCodeEnum.INVALID_CREDENTIALS));
 
-        validateActiveUser(user);
+        if (!UserStatusEnum.ACTIVE.name().equals(user.getStatus())) {
+            throw new BusinessException(ErrorCodeEnum.INVALID_CREDENTIALS);
+        }
         pinVerificationService.verifyPinOrThrow(user.getId(), request.pin(), null, null, ipAddress, true);
 
         AuthSessionData response = createSessionResponse(user, deviceId);

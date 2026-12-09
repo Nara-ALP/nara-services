@@ -48,10 +48,28 @@ public record AiProviderProperties(
             String modelDir,
             double confidenceThreshold,
             double marginThreshold,
-            int maxLength
+            int maxLength,
+            String routingMode
     ) {
+        /**
+         * Gate defaults chosen by train_and_export_onnx.py --calibrate on the validation split (see
+         * models/nara-intent-onnx/eval_report.json "calibration"). Re-check them after every retrain.
+         */
+        public static final double DEFAULT_CONFIDENCE_THRESHOLD = 0.60;
+        public static final double DEFAULT_MARGIN_THRESHOLD = 0.20;
+
+        /** Canonical constructor for Spring binding (the record has more than one constructor). */
+        @ConstructorBinding
+        public OnnxProperties {
+        }
+
+        /** Keeps the original four-argument form working for tests and callers. */
+        public OnnxProperties(String modelDir, double confidenceThreshold, double marginThreshold, int maxLength) {
+            this(modelDir, confidenceThreshold, marginThreshold, maxLength, "shadow");
+        }
+
         public static OnnxProperties defaults() {
-            return new OnnxProperties("./models/nara-intent-onnx", 0.78, 0.25, 64);
+            return new OnnxProperties("./models/nara-intent-onnx", DEFAULT_CONFIDENCE_THRESHOLD, DEFAULT_MARGIN_THRESHOLD, 64, "shadow");
         }
     }
 }

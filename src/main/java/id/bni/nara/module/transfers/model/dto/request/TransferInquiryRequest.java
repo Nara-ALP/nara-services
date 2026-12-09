@@ -6,7 +6,7 @@ import jakarta.validation.constraints.NotBlank;
 @Schema(description = "Transfer inquiry request by account number or BI-Fast proxy")
 public record TransferInquiryRequest(
         @Schema(description = "Inquiry mode", allowableValues = {"ACCOUNT", "PROXY"}, example = "ACCOUNT")
-        @NotBlank(message = "Tipe inquiry wajib diisi (ACCOUNT atau PROXY).")
+        @NotBlank(message = "Inquiry type is required (ACCOUNT or PROXY).")
         String type,
         @Schema(description = "Destination bank code (required when type = ACCOUNT)", example = "009")
         String bankCode,
@@ -15,7 +15,7 @@ public record TransferInquiryRequest(
         @Schema(description = "BI-Fast proxy email/alias/account (required when type = PROXY)", example = "nara.demo@example.com")
         String proxyValue,
         @Schema(description = "Transfer method code", allowableValues = {"INTERNAL", "BI_FAST", "REALTIME_ONLINE"}, example = "BI_FAST")
-        @NotBlank(message = "Metode transfer wajib diisi.")
+        @NotBlank(message = "Transfer method is required.")
         String transferMethod
 ) {
 }

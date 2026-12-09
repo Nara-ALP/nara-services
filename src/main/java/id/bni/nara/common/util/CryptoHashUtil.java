@@ -34,4 +34,8 @@ public final class CryptoHashUtil {
     public static String newUuid() {
         return UUID.randomUUID().toString();
     }
+
+    public static String generateTransactionRefId() {
+        return WibTimeUtil.refPrefixNow() + randomTokenHex(6).toUpperCase();
+    }
 }

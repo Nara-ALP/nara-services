@@ -482,6 +482,7 @@ paths:
           in: query
           schema:
             type: string
+            enum: [TODAY, LAST_7_DAYS, LAST_30_DAYS, LAST_3_MONTHS, CUSTOM]
         - name: startDate
           in: query
           schema:
@@ -498,8 +499,24 @@ paths:
             type: string
         - name: statuses
           in: query
+          description: Filter status ledger dipisah koma (SUCCESS, PENDING, FAILED)
           schema:
             type: string
+        - name: page
+          in: query
+          description: Indeks halaman 0-based (opsional, default 0)
+          schema:
+            type: integer
+            default: 0
+            minimum: 0
+        - name: size
+          in: query
+          description: Ukuran halaman (opsional, default 50, maks 200)
+          schema:
+            type: integer
+            default: 50
+            minimum: 1
+            maximum: 200
       responses:
         '200':
           description: Riwayat transaksi berhasil diambil
@@ -1790,8 +1807,7 @@ components:
         label:
           type: string
         adminFee:
-          type: integer
-          format: int64
+          type: number
 
     TransferPurposeOptionDto:
       type: object
@@ -1828,8 +1844,7 @@ components:
         sourceAccountId:
           type: string
         amount:
-          type: integer
-          format: int64
+          type: number
           minimum: 1
         transferMethod:
           type: string
@@ -1864,8 +1879,7 @@ components:
         maskedAccountNumber:
           type: string
         remainingBalance:
-          type: integer
-          format: int64
+          type: number
 
     TransferReceiptDataDto:
       type: object
@@ -1879,14 +1893,11 @@ components:
         formattedTimestamp:
           type: string
         amount:
-          type: integer
-          format: int64
+          type: number
         adminFee:
-          type: integer
-          format: int64
+          type: number
         totalAmount:
-          type: integer
-          format: int64
+          type: number
         recipient:
           $ref: '#/components/schemas/ReceiptRecipientDto'
         sourceAccount:
@@ -1917,8 +1928,7 @@ components:
         type:
           type: string
         amount:
-          type: integer
-          format: int64
+          type: number
 
     FundingSourceItemDto:
       type: object

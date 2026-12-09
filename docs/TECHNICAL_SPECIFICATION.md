@@ -2220,8 +2220,8 @@ Nilai default secret **sengaja tidak dicantumkan** di dokumen ini. Kolom "Prod" 
 | `NARA_AI_TIMEOUT_MS` | `nara.ai.timeout-ms` | `8000` | | | Lihat R-13 terkait transaksi database |
 | `NARA_AI_CLOUD_FALLBACK_ENABLED` | `nara.ai.cloud-fallback-enabled` | `false` | ✔ | | **WAJIB** `false` sampai kebijakan egress disetujui |
 | `NARA_AI_ONNX_MODEL_DIR` | `nara.ai.onnx.model-dir` | `./models/nara-intent-onnx` | ✔ | | Harus berisi `model.quant.onnx` dan tokenizer |
-| `NARA_AI_ONNX_CONFIDENCE_THRESHOLD` | `nara.ai.onnx.confidence-threshold` | `0.78` | | | Gerbang ganda Tier-1 |
-| `NARA_AI_ONNX_MARGIN_THRESHOLD` | `nara.ai.onnx.margin-threshold` | `0.25` | | | |
+| `NARA_AI_ONNX_CONFIDENCE_THRESHOLD` | `nara.ai.onnx.confidence-threshold` | `0.60` | | | Gerbang ganda Tier-1 |
+| `NARA_AI_ONNX_MARGIN_THRESHOLD` | `nara.ai.onnx.margin-threshold` | `0.20` | | | |
 | `NARA_AI_ONNX_MAX_LENGTH` | `nara.ai.onnx.max-length` | `64` | | | Panjang token maksimum |
 | `NARA_AI_STT_PROVIDER` | `nara.ai.stt.provider` | `openai-compatible` | ✔ | | |
 | `NARA_AI_STT_BASE_URL` | `nara.ai.stt.base-url` | mewarisi `NARA_AI_BASE_URL` | ✔ | | Arahkan ke STT on-prem (RSK-01) |

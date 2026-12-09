@@ -11,15 +11,22 @@ import jakarta.validation.constraints.Size;
 @Schema(description = "Admin request to update user account status and/or unlock PIN")
 public record UpdateUserStatusRequest(
         @Schema(description = "Target user status (original field)", allowableValues = {"ACTIVE", "LOCKED", "CLOSED"}, example = "ACTIVE")
-        @Pattern(regexp = "ACTIVE|LOCKED|CLOSED") String status,
+        @Pattern(regexp = "ACTIVE|LOCKED|CLOSED", message = "Status must be ACTIVE, LOCKED, or CLOSED.")
+        String status,
+
         @Schema(description = "Reset failed PIN attempts and clear PIN lockout timer (original field)", example = "true")
         Boolean unlockPin,
+
         @Schema(description = "Alias of status used by the Web Admin", allowableValues = {"ACTIVE", "LOCKED", "CLOSED"}, nullable = true)
-        @Pattern(regexp = "ACTIVE|LOCKED|CLOSED") String accountStatus,
+        @Pattern(regexp = "ACTIVE|LOCKED|CLOSED", message = "Account status must be ACTIVE, LOCKED, or CLOSED.")
+        String accountStatus,
+
         @Schema(description = "Alias of unlockPin used by the Web Admin", nullable = true)
         Boolean resetPinLockout,
-        @Schema(description = "Alasan perubahan, dicatat di audit trail", example = "Nasabah verifikasi via call center", nullable = true)
-        @Size(min = 5, max = 200) String reason
+
+        @Schema(description = "Reason for change, recorded in audit trail", example = "Customer verified via call center", nullable = true)
+        @Size(min = 5, max = 200, message = "Reason must be between 5 and 200 characters.")
+        String reason
 ) {
     public String effectiveStatus() {
         return accountStatus != null ? accountStatus : status;
