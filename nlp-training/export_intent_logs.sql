@@ -12,7 +12,8 @@
 -- a "label" column by hand and run:  uv run import_labeled_logs.py <file.csv>
 --
 -- Candidates (outcome_code = the response intentType): messages the assistant did not understand
--- (GENERAL_HELP help text, OUT_OF_SCOPE) or had to ask about (NOT_FOUND, DISAMBIGUATION, RECIPIENT_SUGGESTION), and messages the ONNX model
+-- (GENERAL_HELP help text, OUT_OF_SCOPE) or had to ask about (CLARIFICATION, NOT_FOUND, DISAMBIGUATION,
+-- RECIPIENT_SUGGESTION), and messages the ONNX model
 -- routed (TIER_1_SLM). Those are where new training examples help most.
 
 SELECT DISTINCT
@@ -30,7 +31,7 @@ WHERE l.created_at >= :from_date
   AND (c.memory_cleared_at IS NULL OR l.created_at > c.memory_cleared_at)
   AND (
         l.detected_action = 'UNKNOWN'
-     OR l.outcome_code IN ('OUT_OF_SCOPE', 'GENERAL_HELP', 'NOT_FOUND', 'DISAMBIGUATION', 'RECIPIENT_SUGGESTION')
+     OR l.outcome_code IN ('OUT_OF_SCOPE', 'GENERAL_HELP', 'CLARIFICATION', 'NOT_FOUND', 'DISAMBIGUATION', 'RECIPIENT_SUGGESTION')
      OR l.routing_tier = 'TIER_1_SLM'
   )
 ORDER BY log_date DESC;
