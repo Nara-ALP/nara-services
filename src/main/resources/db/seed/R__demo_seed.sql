@@ -114,6 +114,20 @@ WHEN NOT MATCHED THEN
     INSERT (id, user_id, bank_code, account_number, account_holder_name, alias_name, is_saved, is_favorite, last_transferred_at)
     VALUES (s.id, s.user_id, s.bank_code, s.account_number, s.account_holder_name, s.alias_name, s.is_saved, 0, s.last_transferred_at);
 
+-- 7b. EWALLET_PROVIDERS (parent master required by V6 fk_ewallet_provider on fresh DB)
+MERGE INTO EWALLET_PROVIDERS t
+USING (
+    SELECT 'GOPAY' AS provider_code, 'GoPay' AS provider_name, 'gopay' AS aliases_csv FROM DUAL
+    UNION ALL
+    SELECT 'OVO', 'OVO', 'ovo' FROM DUAL
+    UNION ALL
+    SELECT 'LINKAJA', 'LinkAja!', 'linkaja' FROM DUAL
+) s
+ON (t.provider_code = s.provider_code)
+WHEN NOT MATCHED THEN
+    INSERT (provider_code, provider_name, aliases_csv)
+    VALUES (s.provider_code, s.provider_name, s.aliases_csv);
+
 -- 8. EWALLET_ACCOUNTS
 MERGE INTO EWALLET_ACCOUNTS t
 USING (
@@ -238,6 +252,42 @@ ON (t.id = s.id)
 WHEN NOT MATCHED THEN
     INSERT (id, user_id, quest_type, category_code, title, description, target_limit, current_spend, target_count, current_count, status, reward_badge_code, reward_voucher_title, reward_discount_amount, expires_at)
     VALUES (s.id, s.user_id, s.quest_type, s.category_code, s.title, s.description, s.target_limit, s.current_spend, s.target_count, s.current_count, s.status, s.reward_badge_code, s.reward_voucher_title, s.reward_discount_amount, s.expires_at);
+
+-- 13b. BADGE_DEFINITIONS (parent master required by V6 fk_user_badges_definition on fresh DB)
+MERGE INTO BADGE_DEFINITIONS t
+USING (
+    SELECT 'bdg_starter' AS badge_code, 'Sahabat Awal' AS title,
+           'Mulai menggunakan Sahabat Wondr untuk mengelola keuangan.' AS description, 'sparkles' AS icon_key,
+           'BRONZE' AS tier, 'HEMAT' AS category, 1 AS default_target FROM DUAL
+    UNION ALL
+    SELECT 'bdg_investor', 'Investor Pemula',
+           'Memiliki portofolio aktif di Dana Pensiun (DPLK) untuk masa depan.', 'trending',
+           'SILVER', 'GROWTH', 1 FROM DUAL
+    UNION ALL
+    SELECT 'bdg_bifast', 'Bebas Biaya Admin',
+           'Kirim transfer hemat dengan jalur BI-Fast minimal 2 kali.', 'zap',
+           'BRONZE', 'DISIPLIN', 2 FROM DUAL
+    UNION ALL
+    SELECT 'bdg_food', 'Hemat Kuliner',
+           'Selesaikan quest batas pengeluaran makanan & minuman mingguan.', 'utensils',
+           'GOLD', 'HEMAT', 1 FROM DUAL
+    UNION ALL
+    SELECT 'bdg_shop', 'Smart Shopper',
+           'Selesaikan quest kontrol belanja bulanan.', 'shopping',
+           'SILVER', 'HEMAT', 1 FROM DUAL
+    UNION ALL
+    SELECT 'bdg_split', 'Jago Split Bill',
+           'Buat permintaan patungan rapi via Sahabat Wondr.', 'users',
+           'BRONZE', 'SOSIAL', 1 FROM DUAL
+    UNION ALL
+    SELECT 'bdg_voucher', 'Pemburu Voucher',
+           'Selesaikan Misi Aktivitas Harian atau raih voucher reward tenant partner BNI.', 'ticket',
+           'SILVER', 'DISIPLIN', 1 FROM DUAL
+) s
+ON (t.badge_code = s.badge_code)
+WHEN NOT MATCHED THEN
+    INSERT (badge_code, title, description, icon_key, tier, category, default_target)
+    VALUES (s.badge_code, s.title, s.description, s.icon_key, s.tier, s.category, s.default_target);
 
 -- 14. USER_BADGES (7 Badges across BRONZE/SILVER/GOLD)
 MERGE INTO USER_BADGES t
