@@ -13,7 +13,7 @@
 {"text": "aku mau balikin duitnya dimas seratus ribu", "label": "TRANSFER", "subgroup": "debt_settlement"}
 {"text": "tolong kirimkan ke bima tiga ratus ribu rupiah", "label": "TRANSFER", "subgroup": "polite"}
 {"text": "kasihin lina gocap buat beli bensin", "label": "TRANSFER", "subgroup": "slang_nominal"}
-{"text": "kirim cepat ke nina gopek ribu ya", "label": "TRANSFER", "subgroup": "slang_nominal"}
+{"text": "kirim cepat ke nina gopek ya", "label": "TRANSFER", "subgroup": "slang_nominal"}
 {"text": "mau trf ke tania 750rb boleh?", "label": "TRANSFER", "subgroup": "typo_slang"}
 {"text": "tolong bayar utangku ke hendra 400k", "label": "TRANSFER", "subgroup": "debt_settlement"}
 {"text": "kirim ke penerima bernama siti rahmawati 200rb", "label": "TRANSFER", "subgroup": "formal"}
@@ -543,3 +543,79 @@
 {"text": "tolong dong tapi gatau mau ngapain wkwk", "label": "OUT_OF_SCOPE", "subgroup": "gibberish_noise"}
 {"text": "sistem eror apaan nih tombolnya lucu banget", "label": "OUT_OF_SCOPE", "subgroup": "gibberish_noise"}
 {"text": "random text just testing the chat input box", "label": "OUT_OF_SCOPE", "subgroup": "gibberish_noise"}
+{"text": "kirim paket ke bandung lewat ekspedisi apa yang murah", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "ongkos kirim barang ke luar negeri berapa", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "tolong kirimkan lokasi restoran terdekat", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "isi angin ban motor berapa tekanan yang pas", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "isi daya laptop sampai penuh butuh berapa jam", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "isi formulir pendaftaran cpns itu gimana", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "cara isi kk online di aplikasi dukcapil", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "tolong transfer file dari hp ke laptop lewat bluetooth", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "cara transfer data whatsapp ke hp baru", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "transfer foto dari iphone ke komputer gimana", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "berapa tarif tol jakarta bandung", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "berapa harga tiket kereta ke yogyakarta", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "berapa kapasitas stadion gelora bung karno", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "berapa jumlah penduduk jakarta sekarang", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "berapa lama proses pembuatan paspor", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "berapa suhu normal tubuh manusia", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "berapa umur bumi menurut ilmuwan", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "cek ramalan zodiak hari ini", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "cek kelulusan snbp di website mana", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "cek ongkir jne ke surabaya", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "cek resi pengiriman paket aku", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "riwayat kerajaan majapahit singkat", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "riwayat hidup soekarno ringkas", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "mutasi gen itu apa sih", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "mutasi pegawai negeri biasanya bagaimana prosedurnya", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "transaksi jual beli saham di bursa efek apa itu", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "pengeluaran negara dalam apbn itu apa saja", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "pemasukan kas negara terbesar dari mana", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "quest game genshin yang lagi event apa", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "cara dapat badge di duolingo", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "voucher belanja tokopedia di mana dapatnya", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "hadiah ulang tahun yang cocok buat pacar apa ya", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "bengkak di kaki sebelah kiri itu kenapa", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "boros listrik karena ac itu benar gak", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "kenapa harga cabai naik terus", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "gopay itu milik perusahaan apa", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "apa kepanjangan dari ovo", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "cara kerja bi fast itu gimana secara teknis", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "gimana cara menabung supaya bisa beli rumah", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "tips hemat belanja bulanan buat anak kos", "label": "OUT_OF_SCOPE", "subgroup": "hardneg_verbs"}
+{"text": "mutasi rekening dari tanggal satu sampai tanggal sepuluh", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "mutasi tabungan ku bulan ini", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "mutasi rekening tanggal 20 kemarin", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "habis berapa duit buat makan siang minggu ini", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "habis berapa duit buat parkir bulan lalu", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "habis berapa buat belanja bulanan", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "habis berapa uangku buat transport bulan ini", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "pengeluaran buat makan di luar bulan ini", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "pengeluaran buat langganan streaming bulan lalu", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "pengeluaran buat kesehatan tahun ini", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "pengeluaran buat transport online bulan kemarin", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "pengeluaran kategori makanan bulan juli", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "pengeluaran terbesar minggu ini buat apa", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "tampilkan riwayat transfer yang keluar bulan ini", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "lihat riwayat transfer masuk dari bulan lalu", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "riwayat transfer ke rama bulan ini", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "riwayat transfer ke siti bulan lalu", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "riwayat pembayaran bulan ini", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "daftar transaksi hari ini", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "daftar transaksi minggu lalu", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "daftar transaksi dengan nominal di atas satu juta", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "transaksi terakhir aku apa", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "transaksi terbesar bulan ini yang mana", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "history transaksi bulan ini dong", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "my spending bulan ini berapa", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "how much i spent bulan lalu", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "check mutasi rekening hari ini", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "uang masuk bulan ini dari mana aja", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "uang keluar hari ini buat apa aja", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "total uang keluar bulan november", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "total uang masuk bulan oktober", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "berapa kali aku topup gopay bulan ini", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "berapa total transfer ke keluarga bulan ini", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "berapa transaksi di bulan agustus", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "rekap mutasi tahunan aku", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "tolong tampilkan pengeluaran makan dan minum bulan ini", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}

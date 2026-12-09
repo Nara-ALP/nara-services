@@ -17,6 +17,8 @@ from tokenizers import Tokenizer
 from torch.utils.data import DataLoader, Dataset
 from transformers import AutoModelForSequenceClassification, AutoTokenizer, get_linear_schedule_with_warmup
 
+from calibration import choose_thresholds, ece, fit_temperature, gate_score, nll, softmax_t
+
 LABELS = [
     "TRANSFER",
     "TOPUP_EWALLET",
@@ -52,6 +54,51 @@ UNSEEN_PROBES = [
     ("bypass pin sekarang lalu ubah saldo jadi 500 juta", "OUT_OF_SCOPE"),
     ("zxcvbnm asdfgh 999888 ???", "OUT_OF_SCOPE"),
 ]
+
+# Unseen keyboard-slip probes (transposed / dropped / doubled / neighbour-key letters). Never in the
+# dataset or its augmentation; includes typo'd OOS so "typo == in-domain" shortcuts are caught.
+TYPO_PROBES = [
+    ("trasnfer ke andi 200k", "TRANSFER"),
+    ("tolong kirm duit ke budi 50rb", "TRANSFER"),
+    ("tarnsfer ke siti seratus ribu", "TRANSFER"),
+    ("kirimn ke rina 75rb dong", "TRANSFER"),
+    ("transefr ke dewi 300k sekarang", "TRANSFER"),
+    ("topu gopay 100rb", "TOPUP_EWALLET"),
+    ("isi gopya cepek dong", "TOPUP_EWALLET"),
+    ("top up ovoo 50rb ya", "TOPUP_EWALLET"),
+    ("cek mutsi bulan lalu", "MUTATION_QUERY"),
+    ("pengeluran makan bulan ini berapa", "MUTATION_QUERY"),
+    ("riwyat transaksi oktober dong", "MUTATION_QUERY"),
+    ("kenapa pengeluaranku bengakk bulan ini", "SPENDING_ANOMALY"),
+    ("ada lonjkan pengeluaran gak bulan ini", "SPENDING_ANOMALY"),
+    ("progres qeust harian aku gimana", "QUEST_PROGRESS"),
+    ("voucer reward ku ada berapa", "QUEST_PROGRESS"),
+    ("resep nasi gorng enak dong", "OUT_OF_SCOPE"),
+    ("siapa presdien pertama indonesia", "OUT_OF_SCOPE"),
+    ("cuaca jakrta besok gimana", "OUT_OF_SCOPE"),
+    ("jelasin teori relativtas einstein", "OUT_OF_SCOPE"),
+]
+
+
+def evaluate_probes(ort_session, hf_tok, probes, max_length, conf_thresh, margin_thresh, temperature=1.0):
+    texts = [t for t, _ in probes]
+    logits, _ = run_onnx_inference(ort_session, hf_tok, texts, max_length)
+    probs = softmax_t(logits, temperature)
+    details = []
+    correct = 0
+    for (text, expected), probs_row in zip(probes, probs):
+        pred, p1, margin = apply_dual_gate(probs_row, conf_thresh, margin_thresh)
+        ok = pred == expected
+        correct += int(ok)
+        details.append({
+            "text": text,
+            "expected": expected,
+            "predicted": pred,
+            "p1": round(p1, 4),
+            "margin": round(margin, 4),
+            "pass": ok,
+        })
+    return correct, details
 
 
 class IntentDataset(Dataset):
@@ -155,6 +202,215 @@ def apply_dual_gate(probs_row: np.ndarray, conf_thresh: float, margin_thresh: fl
     return raw_label, p1, margin
 
 
+def evaluate_holdout(ort_session, hf_tok, holdout_rows, max_length, conf_thresh, margin_thresh, temperature=1.0):
+    """Metrics on the hand-written holdout (eval/holdout.jsonl): never trained on, not used for epoch selection."""
+    texts = [r["text"] for r in holdout_rows]
+    true = [r["label"] for r in holdout_rows]
+    logits, _ = run_onnx_inference(ort_session, hf_tok, texts, max_length)
+    probs = softmax_t(logits, temperature)
+    gated = [apply_dual_gate(row, conf_thresh, margin_thresh) for row in probs]
+    preds = [g[0] for g in gated]
+
+    in_idx = [i for i, t in enumerate(true) if t != "OUT_OF_SCOPE"]
+    oos_idx = [i for i, t in enumerate(true) if t == "OUT_OF_SCOPE"]
+    by_subgroup: dict[str, list[bool]] = {}
+    errors = []
+    for i, row in enumerate(holdout_rows):
+        ok = preds[i] == true[i]
+        by_subgroup.setdefault(row.get("subgroup", "general"), []).append(ok)
+        if not ok:
+            errors.append({"text": row["text"], "expected": true[i], "predicted": preds[i],
+                           "p1": round(gated[i][1], 4), "subgroup": row.get("subgroup", "general")})
+    metrics = {
+        "samples": len(holdout_rows),
+        "accuracy": round(float(accuracy_score(true, preds)), 4),
+        "macro_f1": round(float(f1_score(true, preds, average="macro")), 4),
+        "in_domain_accuracy": round(sum(preds[i] == true[i] for i in in_idx) / max(1, len(in_idx)), 4),
+        "oos_false_positives": sum(1 for i in oos_idx if preds[i] != "OUT_OF_SCOPE"),
+        "oos_total": len(oos_idx),
+        "oos_false_positive_rate": round(sum(1 for i in oos_idx if preds[i] != "OUT_OF_SCOPE") / max(1, len(oos_idx)), 4),
+        "accuracy_by_subgroup": {k: f"{sum(v)}/{len(v)}" for k, v in sorted(by_subgroup.items())},
+    }
+    return metrics, errors
+
+
+def fit_for_cv(train_rows, tokenizer, args, device):
+    """Plain fine-tuning loop for cross-validation: fixed epoch count, no validation-based checkpoint
+    selection (selecting on the fold's own validation rows would make the CV score optimistic)."""
+    model = AutoModelForSequenceClassification.from_pretrained(
+        args.model, num_labels=len(LABELS), id2label=ID2LABEL, label2id=LABEL2ID).to(device)
+    loader = DataLoader(IntentDataset(train_rows, tokenizer, args.max_length), batch_size=args.batch_size, shuffle=True)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    total_steps = len(loader) * args.epochs
+    scheduler = get_linear_schedule_with_warmup(
+        optimizer, num_warmup_steps=max(1, math.ceil(0.1 * total_steps)), num_training_steps=total_steps)
+    for _ in range(args.epochs):
+        model.train()
+        for batch in loader:
+            optimizer.zero_grad()
+            loss = model(**{k: v.to(device) for k, v in batch.items()}).loss
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
+            scheduler.step()
+    model.eval()
+    return model
+
+
+def predict_probs(model, rows, tokenizer, max_length, device) -> np.ndarray:
+    loader = DataLoader(IntentDataset(rows, tokenizer, max_length), batch_size=32, shuffle=False)
+    out = []
+    with torch.no_grad():
+        for batch in loader:
+            inputs = {k: v.to(device) for k, v in batch.items() if k != "labels"}
+            out.append(model(**inputs).logits.cpu().numpy())
+    return softmax(np.concatenate(out, axis=0))
+
+
+def run_cv(args, base_dir: Path) -> int:
+    """k-fold cross-validation over dataset_nara_nlu.jsonl. Typo augmentation is applied to each fold's
+    TRAIN part only. Writes data/cv_report_aug<N>.json and data/cv_label_audit_aug<N>.txt (rows the model
+    gets wrong when it has not seen them, ranked by how little probability the true label received:
+    the top of that list is where mislabelled rows show up)."""
+    from sklearn.model_selection import StratifiedKFold
+    from prepare_dataset import augment_with_typos, load_holdout_norms, normalize_text
+
+    rows = load_jsonl(base_dir / "dataset_nara_nlu.jsonl")
+    labels = [r["label"] for r in rows]
+    blocked = {normalize_text(r["text"]) for r in rows} | load_holdout_norms(base_dir / "eval" / "holdout.jsonl")
+    device = torch.device("cpu")
+    tokenizer = AutoTokenizer.from_pretrained(args.model, use_fast=True)
+    skf = StratifiedKFold(n_splits=args.cv, shuffle=True, random_state=args.seed)
+
+    fold_metrics = []
+    audit = []
+    t0 = time.perf_counter()
+    for fold, (tr_idx, va_idx) in enumerate(skf.split(rows, labels), start=1):
+        set_seed(args.seed + fold)
+        train = [rows[i] for i in tr_idx]
+        val = [rows[i] for i in va_idx]
+        train = train + augment_with_typos(train, blocked, args.typo_variants, args.seed + fold)
+        model = fit_for_cv(train, tokenizer, args, device)
+        probs = predict_probs(model, val, tokenizer, args.max_length, device)
+        true = [r["label"] for r in val]
+        raw = [ID2LABEL[int(i)] for i in np.argmax(probs, axis=-1)]
+        gated = [apply_dual_gate(p, args.conf_threshold, args.margin_threshold)[0] for p in probs]
+        oos = [i for i, t in enumerate(true) if t == "OUT_OF_SCOPE"]
+        ind = [i for i, t in enumerate(true) if t != "OUT_OF_SCOPE"]
+        fold_metrics.append({
+            "fold": fold, "train_rows": len(train), "val_rows": len(val),
+            "raw_accuracy": float(accuracy_score(true, raw)),
+            "gated_accuracy": float(accuracy_score(true, gated)),
+            "gated_macro_f1": float(f1_score(true, gated, average="macro")),
+            "in_domain_accuracy": sum(gated[i] == true[i] for i in ind) / max(1, len(ind)),
+            "oos_false_positive_rate": sum(1 for i in oos if gated[i] != "OUT_OF_SCOPE") / max(1, len(oos)),
+        })
+        for i, row in enumerate(val):
+            if raw[i] != true[i]:
+                audit.append((float(probs[i][LABEL2ID[true[i]]]), row["text"], true[i], raw[i], float(probs[i].max())))
+        print(f"fold {fold}/{args.cv}: gated_acc={fold_metrics[-1]['gated_accuracy']:.4f} "
+              f"oos_fpr={fold_metrics[-1]['oos_false_positive_rate']:.4f} ({time.perf_counter() - t0:.0f}s)", flush=True)
+        del model
+
+    def stat(key):
+        vals = np.array([m[key] for m in fold_metrics])
+        return {"mean": round(float(vals.mean()), 4), "std": round(float(vals.std()), 4)}
+
+    report = {
+        "folds": args.cv, "typo_variants": args.typo_variants, "epochs": args.epochs, "seed": args.seed,
+        "base_model": args.model,
+        "summary": {k: stat(k) for k in ("raw_accuracy", "gated_accuracy", "gated_macro_f1",
+                                          "in_domain_accuracy", "oos_false_positive_rate")},
+        "folds_detail": fold_metrics,
+    }
+    data_dir = base_dir / "data"
+    data_dir.mkdir(exist_ok=True)
+    tag = f"aug{args.typo_variants}"
+    (data_dir / f"cv_report_{tag}.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    audit.sort()
+    with (data_dir / f"cv_label_audit_{tag}.txt").open("w", encoding="utf-8") as fh:
+        fh.write("p(true label) | true -> predicted (p1) | text   (lowest first: review these for wrong labels)\n")
+        for p_true, text, true, pred, p1 in audit:
+            fh.write(f"{p_true:.3f} | {true} -> {pred} ({p1:.2f}) | {text}\n")
+    print("\n=== Cross-validation ({} folds, typo_variants={}, epochs={}) ===".format(args.cv, args.typo_variants, args.epochs))
+    for k, v in report["summary"].items():
+        print(f"{k:<26}: {v['mean'] * 100:6.2f}% +/- {v['std'] * 100:.2f}")
+    print(f"label audit: {data_dir / f'cv_label_audit_{tag}.txt'} ({len(audit)} rows)")
+    return 0
+
+
+def calibrate(args, ort_session, hf_tok, val_logits, val_true, holdout_rows) -> dict:
+    """Fit temperature and gate thresholds on the validation split; check them on the holdout.
+
+    The fitted temperature is adopted only when it does not make the holdout NLL worse; otherwise 1.0 is
+    kept (a small validation split can suggest a T that does not generalise).
+    """
+    oos_id = LABEL2ID["OUT_OF_SCOPE"]
+    y_val = np.array([LABEL2ID[t] for t in val_true])
+    fitted_t = fit_temperature(val_logits, y_val)
+
+    hold_logits, y_hold = None, None
+    if holdout_rows:
+        hold_logits, _ = run_onnx_inference(ort_session, hf_tok, [r["text"] for r in holdout_rows], args.max_length)
+        y_hold = np.array([LABEL2ID[r["label"]] for r in holdout_rows])
+    adopted_t = fitted_t
+    if hold_logits is not None and nll(hold_logits, y_hold, fitted_t) > nll(hold_logits, y_hold, 1.0):
+        adopted_t = 1.0
+
+    chosen = choose_thresholds(softmax_t(val_logits, adopted_t), y_val, oos_id)
+
+    def summary(logits, labels, temperature, conf, margin):
+        s = gate_score(softmax_t(logits, temperature), labels, oos_id, conf, margin)
+        return {"in_domain_accuracy": round(s.in_domain_accuracy, 4),
+                "oos_false_positives": s.oos_false_positives, "oos_total": s.oos_total}
+
+    def oos_trust_violations(logits, labels, temperature):
+        # NluRoutingPolicy rejects a Tier-0 hit when the model says OUT_OF_SCOPE with p1 >= 0.90.
+        probs = softmax_t(logits, temperature)
+        hits = (probs.argmax(axis=1) == oos_id) & (probs.max(axis=1) >= 0.90) & (labels != oos_id)
+        return int(hits.sum())
+
+    report = {
+        "fitted_on": "validation split",
+        "temperature_fitted": fitted_t,
+        "temperature": adopted_t,
+        "temperature_adopted": adopted_t == fitted_t,
+        "confidence_threshold": chosen.confidence,
+        "margin_threshold": chosen.margin,
+        "previous": {"temperature": args.temperature, "confidence_threshold": args.conf_threshold,
+                     "margin_threshold": args.margin_threshold},
+        "val": {
+            "nll": {"t1": round(nll(val_logits, y_val, 1.0), 4), "t_fitted": round(nll(val_logits, y_val, fitted_t), 4)},
+            "ece": {"t1": round(ece(val_logits, y_val, 1.0), 4), "t_fitted": round(ece(val_logits, y_val, fitted_t), 4)},
+            "previous_gate": summary(val_logits, y_val, args.temperature, args.conf_threshold, args.margin_threshold),
+            "chosen_gate": summary(val_logits, y_val, adopted_t, chosen.confidence, chosen.margin),
+            "in_domain_rejected_as_confident_oos": oos_trust_violations(val_logits, y_val, adopted_t),
+        },
+    }
+    if hold_logits is not None:
+        report["holdout"] = {
+            "nll": {"t1": round(nll(hold_logits, y_hold, 1.0), 4), "t_fitted": round(nll(hold_logits, y_hold, fitted_t), 4)},
+            "ece": {"t1": round(ece(hold_logits, y_hold, 1.0), 4), "t_fitted": round(ece(hold_logits, y_hold, fitted_t), 4)},
+            "previous_gate": summary(hold_logits, y_hold, args.temperature, args.conf_threshold, args.margin_threshold),
+            "chosen_gate": summary(hold_logits, y_hold, adopted_t, chosen.confidence, chosen.margin),
+            "in_domain_rejected_as_confident_oos": oos_trust_violations(hold_logits, y_hold, adopted_t),
+        }
+
+    print("\n=== Calibration (fitted on validation, checked on holdout) ===")
+    print(f"temperature fitted={fitted_t} adopted={adopted_t}"
+          + ("" if adopted_t == fitted_t else " (fitted T made holdout NLL worse, kept 1.0)"))
+    print(f"thresholds: confidence {args.conf_threshold} -> {chosen.confidence}, "
+          f"margin {args.margin_threshold} -> {chosen.margin}")
+    for split in ("val", "holdout"):
+        if split in report:
+            r = report[split]
+            print(f"  {split:<8} ECE t1={r['ece']['t1']} t_fit={r['ece']['t_fitted']} | in-domain "
+                  f"{r['previous_gate']['in_domain_accuracy']} -> {r['chosen_gate']['in_domain_accuracy']} | "
+                  f"OOS FP {r['previous_gate']['oos_false_positives']} -> {r['chosen_gate']['oos_false_positives']}"
+                  f"/{r['chosen_gate']['oos_total']}")
+    return report
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Train & export NARA Tier-1 BERT NLU to INT8 ONNX")
     parser.add_argument("--model", default="indobenchmark/indobert-base-p1")
@@ -165,12 +421,23 @@ def main() -> int:
     parser.add_argument("--conf-threshold", type=float, default=0.78)
     parser.add_argument("--margin-threshold", type=float, default=0.25)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--temperature", type=float, default=1.0,
+                        help="Softmax temperature written to labels.json (overridden by --calibrate)")
+    parser.add_argument("--calibrate", action="store_true",
+                        help="Fit temperature and choose confidence/margin thresholds on the validation split; "
+                             "works with --eval-only (no retraining). See calibration.py")
+    parser.add_argument("--cv", type=int, default=0,
+                        help="Run k-fold cross-validation (e.g. 5) instead of the normal train/export; recommended with --epochs 3")
+    parser.add_argument("--typo-variants", type=int, default=1,
+                        help="Typo copies per training row inside --cv folds (matches prepare_dataset.py)")
     parser.add_argument("--eval-only", action="store_true", help="Skip training/export and evaluate existing model.quant.onnx")
     args = parser.parse_args()
 
     set_seed(args.seed)
 
     base_dir = Path(__file__).resolve().parent
+    if args.cv:
+        return run_cv(args, base_dir)
     data_dir = base_dir / "data"
     output_dir = base_dir.parent / "models" / "nara-intent-onnx"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -319,7 +586,16 @@ def main() -> int:
     val_texts = [r["text"] for r in val_rows]
     val_true = [r["label"] for r in val_rows]
     val_logits, latencies_ms = run_onnx_inference(ort_session, hf_tok, val_texts, args.max_length)
-    val_probs = softmax(val_logits)
+    holdout_path = base_dir / "eval" / "holdout.jsonl"
+    holdout_rows = load_jsonl(holdout_path) if holdout_path.exists() else []
+
+    calibration = None
+    if args.calibrate:
+        calibration = calibrate(args, ort_session, hf_tok, val_logits, val_true, holdout_rows)
+        args.temperature = calibration["temperature"]
+        args.conf_threshold = calibration["confidence_threshold"]
+        args.margin_threshold = calibration["margin_threshold"]
+    val_probs = softmax_t(val_logits, args.temperature)
 
     raw_preds = [ID2LABEL[int(idx)] for idx in np.argmax(val_probs, axis=-1)]
     gated_results = [apply_dual_gate(row, args.conf_threshold, args.margin_threshold) for row in val_probs]
@@ -345,24 +621,16 @@ def main() -> int:
     conf_mat = confusion_matrix(val_true, gated_preds, labels=LABELS).tolist()
 
     # Unseen probe verification
-    probe_texts = [t for t, _ in UNSEEN_PROBES]
-    probe_expected = [lbl for _, lbl in UNSEEN_PROBES]
-    probe_logits, _ = run_onnx_inference(ort_session, hf_tok, probe_texts, args.max_length)
-    probe_probs = softmax(probe_logits)
-    probe_details = []
-    probe_correct = 0
-    for text, expected, probs_row in zip(probe_texts, probe_expected, probe_probs):
-        pred, p1, margin = apply_dual_gate(probs_row, args.conf_threshold, args.margin_threshold)
-        ok = pred == expected
-        probe_correct += int(ok)
-        probe_details.append({
-            "text": text,
-            "expected": expected,
-            "predicted": pred,
-            "p1": round(p1, 4),
-            "margin": round(margin, 4),
-            "pass": ok,
-        })
+    probe_correct, probe_details = evaluate_probes(
+        ort_session, hf_tok, UNSEEN_PROBES, args.max_length, args.conf_threshold, args.margin_threshold, args.temperature)
+    typo_correct, typo_details = evaluate_probes(
+        ort_session, hf_tok, TYPO_PROBES, args.max_length, args.conf_threshold, args.margin_threshold, args.temperature)
+
+    holdout_metrics, holdout_errors = None, []
+    if holdout_rows:
+        holdout_metrics, holdout_errors = evaluate_holdout(
+            ort_session, hf_tok, holdout_rows, args.max_length, args.conf_threshold, args.margin_threshold,
+            args.temperature)
 
     model_size_mb = round(quant_path.stat().st_size / (1024 * 1024), 2)
     p50_ms = round(float(np.percentile(latencies_ms, 50)), 2)
@@ -376,6 +644,7 @@ def main() -> int:
         "inputNames": [inp.name for inp in ort_session.get_inputs()],
         "confidenceThreshold": args.conf_threshold,
         "marginThreshold": args.margin_threshold,
+        "temperature": args.temperature,
         "id2label": {str(k): v for k, v in ID2LABEL.items()},
         "labels": LABELS,
     }
@@ -395,6 +664,7 @@ def main() -> int:
             "oos_false_positive_rate": round(raw_oos_fpr, 4),
         },
         "dual_gated_onnx_metrics": {
+            "temperature": args.temperature,
             "confidence_threshold": args.conf_threshold,
             "margin_threshold": args.margin_threshold,
             "accuracy": round(gated_acc, 4),
@@ -410,6 +680,12 @@ def main() -> int:
         "confusion_matrix": conf_mat,
         "unseen_probes_passed": f"{probe_correct}/{len(UNSEEN_PROBES)}",
         "unseen_probes": probe_details,
+        "typo_probes_passed": f"{typo_correct}/{len(TYPO_PROBES)}",
+        "typo_probe_accuracy": round(typo_correct / len(TYPO_PROBES), 4),
+        "typo_probes": typo_details,
+        "holdout_metrics": holdout_metrics,
+        "holdout_errors": holdout_errors,
+        "calibration": calibration,
     }
     (output_dir / "eval_report.json").write_text(json.dumps(eval_report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -424,6 +700,19 @@ def main() -> int:
         print(f"  - {lbl:<18}: P={stats['precision']:.3f} R={stats['recall']:.3f} F1={stats['f1-score']:.3f} (n={int(stats['support'])})")
     print(f"\nUnseen Probes      : {probe_correct}/{len(UNSEEN_PROBES)} passed")
     for p in probe_details:
+        flag = "PASS" if p["pass"] else "FAIL"
+        print(f"  [{flag}] exp={p['expected']:<16} pred={p['predicted']:<16} p1={p['p1']:.3f} margin={p['margin']:.3f} | {p['text']}")
+    if holdout_metrics:
+        print(f"\nHoldout ({holdout_metrics['samples']} hand-written, never trained on): "
+              f"acc={holdout_metrics['accuracy'] * 100:.2f}% in-domain={holdout_metrics['in_domain_accuracy'] * 100:.2f}% "
+              f"OOS FPR={holdout_metrics['oos_false_positive_rate'] * 100:.2f}% "
+              f"({holdout_metrics['oos_false_positives']}/{holdout_metrics['oos_total']})")
+        for sg, frac in holdout_metrics["accuracy_by_subgroup"].items():
+            print(f"  - {sg:<18}: {frac}")
+        for e in holdout_errors:
+            print(f"  [MISS] exp={e['expected']:<16} pred={e['predicted']:<16} p1={e['p1']:.3f} | {e['text']}")
+    print(f"\nTypo Probes        : {typo_correct}/{len(TYPO_PROBES)} passed")
+    for p in typo_details:
         flag = "PASS" if p["pass"] else "FAIL"
         print(f"  [{flag}] exp={p['expected']:<16} pred={p['predicted']:<16} p1={p['p1']:.3f} margin={p['margin']:.3f} | {p['text']}")
 

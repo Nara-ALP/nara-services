@@ -1,5 +1,6 @@
 package id.bni.nara.integration;
 
+import id.bni.nara.common.constants.ErrorCodeEnum;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -43,7 +44,7 @@ class TransferAndEwalletIntegrationTest {
         MvcResult login = mockMvc.perform(post("/api/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"identifier":"nara.demo@example.com","pin":"123456","deviceId":"dev-tx-01"}
+                                {"email":"nara.demo@example.com","pin":"123456","deviceId":"dev-tx-01"}
                                 """))
                 .andExpect(status().isOk())
                 .andReturn();
@@ -67,7 +68,7 @@ class TransferAndEwalletIntegrationTest {
                                 {"aliasName":"NAMA PENERIMA YANG TERLALU PANJANG SEKALI","bankCode":"014","accountNumber":"9988776655"}
                                 """))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+                .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.VALIDATION_ERROR.getCode()));
 
         // Create recipient -> 201 Created
         MvcResult createRes = mockMvc.perform(post("/api/v1/transfers/recipients")
@@ -129,7 +130,7 @@ class TransferAndEwalletIntegrationTest {
                                 {"inquiryToken":"%s","sourceAccountId":"acc_01","amount":100000,"transferMethod":"BI_FAST","purposeCode":"OTHERS","note":"Uji","pin":"999999"}
                                 """.formatted(inquiryToken)))
                 .andExpect(status().isUnauthorized())
-                .andExpect(jsonPath("$.error.code").value("INVALID_PIN"))
+                .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.INVALID_PIN.getCode()))
                 .andExpect(jsonPath("$.error.details.remainingAttempts").value(2));
 
         Integer failedCount = jdbcTemplate.queryForObject(
@@ -175,7 +176,7 @@ class TransferAndEwalletIntegrationTest {
                                 {"inquiryToken":"%s","sourceAccountId":"acc_01","amount":100000,"transferMethod":"BI_FAST","purposeCode":"OTHERS","note":"Uji","pin":"123456"}
                                 """.formatted(inquiryToken)))
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error.code").value("DUPLICATE_TRANSACTION"));
+                .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.DUPLICATE_TRANSACTION.getCode()));
     }
 
     @Test
@@ -239,7 +240,7 @@ class TransferAndEwalletIntegrationTest {
                                 {"type":"PROXY","proxyValue":"%s","transferMethod":"BI_FAST"}
                                 """.formatted(unknownProxy)))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.error.code").value("RECIPIENT_NOT_FOUND"));
+                .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.RECIPIENT_NOT_FOUND.getCode()));
 
         String freshAcc = "77" + String.format("%08d", System.nanoTime() % 100_000_000L);
         MvcResult inqRes = mockMvc.perform(post("/api/v1/transfers/inquiry")
@@ -295,5 +296,110 @@ class TransferAndEwalletIntegrationTest {
                 .andReturn();
         return objectMapper.readTree(inqRes.getResponse().getContentAsString())
                 .path("data").path("inquiryToken").asString();
+    }
+
+    private JsonNode chat(String sessionId, String message) throws Exception {
+        MvcResult res = mockMvc.perform(post("/api/v1/assistant/chat")
+                        .header("Authorization", "Bearer " + accessToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(java.util.Map.of(
+                                "sessionId", sessionId, "message", message, "preferredSourceAccountId", "acc_01"))))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readTree(res.getResponse().getContentAsString()).path("data");
+    }
+
+    @Test
+    void assistantFollowUpRevisesActiveDraftWithinSessionOnly() throws Exception {
+        String session = "ses_ctx_" + UUID.randomUUID().toString().substring(0, 8);
+
+        // 1. Initial draft: Siti 200rb (typo in the verb must still be understood)
+        JsonNode first = chat(session, "trasnfer ke Siti 200rb");
+        assertThat(first.path("intentType").asString()).isEqualTo("TRANSFER_INTENT");
+        assertThat(first.path("payload").path("amount").asLong()).isEqualTo(200_000L);
+        String firstIntentId = first.path("intentId").asString();
+        String firstToken = first.path("payload").path("inquiry").path("inquiryToken").asString();
+
+        // 2. Amount-only follow-up in the same session revises the draft
+        JsonNode second = chat(session, "jadinya 500k aja deh");
+        assertThat(second.path("intentType").asString()).isEqualTo("TRANSFER_INTENT");
+        assertThat(second.path("payload").path("amount").asLong()).isEqualTo(500_000L);
+        assertThat(second.path("payload").path("inquiry").path("recipient").path("accountHolderName").asString())
+                .isEqualTo("SITI RAHMAWATI");
+        assertThat(second.path("replyText").asString()).contains("Rp500.000");
+        String secondIntentId = second.path("intentId").asString();
+
+        // Old draft is cancelled, new intent is linked to the old one
+        Integer cancelled = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM TRANSFER_DRAFTS WHERE intent_id = ? AND cancelled_at IS NOT NULL",
+                Integer.class, firstIntentId);
+        assertThat(cancelled).isEqualTo(1);
+        String parent = jdbcTemplate.queryForObject(
+                "SELECT parent_intent_id FROM ASSISTANT_INTENT_LOGS WHERE id = ?", String.class, secondIntentId);
+        assertThat(parent).isEqualTo(firstIntentId);
+
+        // 3. The superseded confirmation card can no longer be executed
+        mockMvc.perform(post("/api/v1/transfers/execute")
+                        .header("Authorization", "Bearer " + accessToken)
+                        .header("Idempotency-Key", "idem-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"inquiryToken":"%s","sourceAccountId":"acc_01","amount":200000,"transferMethod":"INTERNAL","purposeCode":"OTHERS","note":"Uji","pin":"123456"}
+                                """.formatted(firstToken)))
+                .andExpect(status().is4xxClientError());
+        Long balance = jdbcTemplate.queryForObject(
+                "SELECT effective_balance FROM ACCOUNTS WHERE id = 'acc_01'", Long.class);
+        assertThat(balance).isEqualTo(12_500_000L);
+
+        // 4. Source-account follow-up keeps recipient and amount
+        JsonNode third = chat(session, "pakai rekening bisnis aja");
+        assertThat(third.path("intentType").asString()).isEqualTo("TRANSFER_INTENT");
+        assertThat(third.path("payload").path("sourceAccount").path("id").asString()).isEqualTo("acc_02");
+        assertThat(third.path("payload").path("amount").asLong()).isEqualTo(500_000L);
+
+        // 5. A different session has no context to carry over
+        JsonNode otherSession = chat(session + "_x", "jadinya 300k aja deh");
+        assertThat(otherSession.path("intentType").asString()).isNotEqualTo("TRANSFER_INTENT");
+    }
+
+    @Test
+    void typoRecipientNeedsConfirmationBeforeDraft() throws Exception {
+        String session = "ses_cfm_" + UUID.randomUUID().toString().substring(0, 8);
+
+        // 1. "sity" is not a contact: suggest SITI RAHMAWATI, no draft yet
+        JsonNode suggestion = chat(session, "transfer ke sity 200rb");
+        assertThat(suggestion.path("intentType").asString()).isEqualTo("DISAMBIGUATION");
+        assertThat(suggestion.path("replyText").asString())
+                .contains("Tidak ada nama \"sity\"").contains("SITI RAHMAWATI");
+        assertThat(suggestion.path("payload").path("candidates").size()).isEqualTo(1);
+        Integer drafts = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM TRANSFER_DRAFTS WHERE intent_id = ?", Integer.class,
+                suggestion.path("intentId").asString());
+        assertThat(drafts).isZero();
+
+        // 2. "iya" confirms: draft with the remembered amount
+        JsonNode confirmed = chat(session, "iya");
+        assertThat(confirmed.path("intentType").asString()).isEqualTo("TRANSFER_INTENT");
+        assertThat(confirmed.path("payload").path("amount").asLong()).isEqualTo(200_000L);
+        assertThat(confirmed.path("payload").path("inquiry").path("recipient").path("accountHolderName").asString())
+                .isEqualTo("SITI RAHMAWATI");
+
+        // 3. Two "Andi" contacts: typo suggests both, "iya" asks which, the name picks one
+        String session2 = session + "_b";
+        JsonNode multi = chat(session2, "transfer ke anid 100rb");
+        assertThat(multi.path("intentType").asString()).isEqualTo("DISAMBIGUATION");
+        assertThat(multi.path("payload").path("candidates").size()).isEqualTo(2);
+        assertThat(chat(session2, "iya").path("intentType").asString()).isEqualTo("DISAMBIGUATION");
+        JsonNode picked = chat(session2, "yang wijaya");
+        assertThat(picked.path("intentType").asString()).isEqualTo("TRANSFER_INTENT");
+        assertThat(picked.path("payload").path("inquiry").path("recipient").path("accountHolderName").asString())
+                .isEqualTo("ANDI WIJAYA");
+
+        // 4. "bukan" rejects the suggestion and asks again, without a draft
+        String session3 = session + "_c";
+        chat(session3, "transfer ke sity 50rb");
+        JsonNode rejected = chat(session3, "bukan");
+        assertThat(rejected.path("intentType").asString()).isEqualTo("CLARIFICATION");
+        assertThat(rejected.path("payload").isMissingNode() || rejected.path("payload").isNull()).isTrue();
     }
 }

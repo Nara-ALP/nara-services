@@ -1,8 +1,13 @@
 package id.bni.nara.unit;
 
 import com.sun.net.httpserver.HttpServer;
-import id.bni.nara.config.AiProviderProperties;
-import id.bni.nara.modules.assistant.ai.*;
+import id.bni.nara.common.config.AiProviderProperties;
+import id.bni.nara.module.assistant.ai.AiProviderRouter;
+import id.bni.nara.module.assistant.ai.DisabledAiProvider;
+import id.bni.nara.module.assistant.ai.GeminiNativeAiProvider;
+import id.bni.nara.module.assistant.ai.OnnxLocalNluProvider;
+import id.bni.nara.module.assistant.ai.OpenAiCompatibleAiProvider;
+import id.bni.nara.module.assistant.parser.Tier0IndonesianParser;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.client.RestClient;
@@ -143,7 +148,7 @@ class PluggableAiProviderTest {
                 "onnx-local", "http://localhost:9999/v1", "sk-test", "gpt-4o-mini", 5000,
                 null, new AiProviderProperties.OnnxProperties("./models/non-existent", 0.78, 0.25, 64), false
         );
-        var missingOnnx = new OnnxLocalNluProvider(onnxNoFallback, new id.bni.nara.modules.assistant.parser.Tier0IndonesianParser(), objectMapper);
+        var missingOnnx = new OnnxLocalNluProvider(onnxNoFallback, new id.bni.nara.module.assistant.parser.Tier0IndonesianParser(), objectMapper);
         var routerOff = new AiProviderRouter(
                 onnxNoFallback, missingOnnx,
                 new OpenAiCompatibleAiProvider(RestClient.builder(), objectMapper, onnxNoFallback),

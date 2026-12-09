@@ -1,9 +1,9 @@
 package id.bni.nara.unit;
 
-import id.bni.nara.config.AiProviderProperties;
-import id.bni.nara.modules.assistant.ai.OnnxLocalNluProvider;
-import id.bni.nara.modules.assistant.ai.PromptGuardrail;
-import id.bni.nara.modules.assistant.parser.Tier0IndonesianParser;
+import id.bni.nara.common.config.AiProviderProperties;
+import id.bni.nara.module.assistant.ai.OnnxLocalNluProvider;
+import id.bni.nara.module.assistant.ai.PromptGuardrail;
+import id.bni.nara.module.assistant.parser.Tier0IndonesianParser;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
