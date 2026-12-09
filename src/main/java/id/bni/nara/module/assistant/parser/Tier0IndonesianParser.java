@@ -1,10 +1,13 @@
 package id.bni.nara.module.assistant.parser;
 
+import id.bni.nara.common.util.FuzzyMatchUtil;
 import id.bni.nara.common.util.WibTimeUtil;
 import org.springframework.stereotype.Component;
 
 import java.time.YearMonth;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -59,11 +62,11 @@ public class Tier0IndonesianParser {
             Pattern.CASE_INSENSITIVE
     );
     private static final Pattern FILLER_WORDS = Pattern.compile(
-            "\\b(mau|tolong|coba|dong|ya|sebesar|senilai|nominal|rupiah)\\b",
+            "\\b(mau|tolong|coba|dong|ya|yah|aja|deh|sih|nih|dulu|sekarang|sebesar|senilai|nominal|rupiah)\\b",
             Pattern.CASE_INSENSITIVE
     );
     private static final Pattern RECIPIENT_KE = Pattern.compile(
-            "(?:transfer|kirim|tf)?\\s*(?:ke|buat|untuk)\\s+([a-zA-Z\\s]{2,30})",
+            "(?:transfer|kirim|tf|trf)?\\s*(?:ke|buat|untuk)\\s+([a-zA-Z\\s]{2,30})",
             Pattern.CASE_INSENSITIVE
     );
 
@@ -72,23 +75,75 @@ public class Tier0IndonesianParser {
     private static final Pattern P_RECUR = Pattern.compile("\\b(ingatkan|jadwal|jadwalkan|jadwalin|rutin|tiap\\s+tanggal|setiap\\s+tanggal|tiap\\s+bulan|setiap\\s+bulan|tiap\\s+minggu)\\b");
     private static final Pattern P_ANOMALY = Pattern.compile("\\b(bengkak|boros|lonjakan|melonjak|anomali|kenapa.*naik|kenapa.*banyak|kebocoran)\\b");
     private static final Pattern P_MUTATION = Pattern.compile("\\b(habis berapa|berapa|pengeluaran|pemasukan|mutasi|transaksi|jajan|riwayat|cek)\\b");
-    private static final Pattern P_TX_VERB = Pattern.compile("\\b(transfer|kirim|tf|isi|topup|top-up|bayar)\\b");
+    private static final Pattern P_TX_VERB = Pattern.compile("\\b(transfer(?:in|kan)?|kirim(?:in|kan)?|tf|trf|isi|topup|top-up|bayar)\\b");
     private static final Pattern P_TOPUP_VERB = Pattern.compile("\\b(isi|topup|top-up|top up|bayar)\\b");
     private static final Pattern P_EWALLET_NAME = Pattern.compile("\\b(gopay|ovo|linkaja|ewallet|e-wallet)\\b");
-    private static final Pattern P_TRANSFER = Pattern.compile("\\b(transfer|kirim|tf)\\b");
+    private static final Pattern P_TRANSFER = Pattern.compile("\\b(transfer(?:in|kan)?|kirim(?:in|kan)?|tf|trf)\\b");
+
+    /**
+     * Intent keywords eligible for typo correction. Deliberately excludes amount words
+     * ("juta", "ribu"), month names, and short tokens, so a name like "Juna" is never turned
+     * into an amount and "tf"/"isi" are never guessed.
+     */
+    private static final Set<String> TYPO_LEXICON = Set.of(
+            "transfer", "transferin", "transferkan", "kirim", "kirimin", "kirimkan",
+            "topup", "gopay", "linkaja", "ewallet", "bayar",
+            "mutasi", "pengeluaran", "pemasukan", "riwayat", "transaksi", "berapa",
+            "quest", "tantangan", "progres", "lencana", "voucher", "reward", "hadiah",
+            "bengkak", "boros", "lonjakan", "melonjak", "anomali", "kebocoran",
+            "patungan", "jadwalkan", "ingatkan"
+    );
+    private static final Pattern WORD = Pattern.compile("\\p{L}+");
+    private static final Pattern RECIPIENT_MARKER = Pattern.compile("(?:ke|buat|untuk|kepada)");
 
     public Tier0Result parse(String message) {
         if (message == null || message.isBlank()) {
             return new Tier0Result(ParsedAction.UNKNOWN, null, null, null, null, null);
         }
         String trimmed = message.trim();
-        ParsedAction action = detectAction(trimmed);
+        // Keyword typos are corrected for intent detection and keyword-driven slots only. Amount and
+        // recipient extraction keep the user's original text so names are never "corrected".
+        String normalized = normalizeTypos(trimmed);
+        ParsedAction action = detectAction(normalized);
         Long amount = parseIndonesianAmount(trimmed);
         String recipient = action == ParsedAction.TRANSFER ? extractRecipientQuery(trimmed) : null;
-        String provider = action == ParsedAction.TOPUP_EWALLET ? extractEwalletProvider(trimmed) : null;
-        String hint = action == ParsedAction.TOPUP_EWALLET ? extractEwalletHint(trimmed) : null;
-        ParsedMutationCriteria mut = action == ParsedAction.MUTATION_QUERY ? parseMutationCriteria(trimmed) : null;
+        String provider = action == ParsedAction.TOPUP_EWALLET ? extractEwalletProvider(normalized) : null;
+        String hint = action == ParsedAction.TOPUP_EWALLET ? extractEwalletHint(normalized) : null;
+        ParsedMutationCriteria mut = action == ParsedAction.MUTATION_QUERY ? parseMutationCriteria(normalized) : null;
         return new Tier0Result(action, amount, recipient, provider, hint, mut);
+    }
+
+    /**
+     * Replaces near-miss intent keywords ("trasnfer", "kirm", "gopya", "mutsi") with their canonical
+     * form. A token is corrected only when it is >= 4 letters, not already a lexicon word, not in the
+     * recipient slot (right after ke/buat/untuk/kepada), and exactly one lexicon word lies within
+     * 1 edit (length 4-6) or 2 edits (length >= 7). Tokens of length <= 5 must also share the first
+     * letter. Output is lowercase.
+     */
+    public String normalizeTypos(String message) {
+        if (message == null || message.isBlank()) {
+            return message;
+        }
+        String lower = message.toLowerCase();
+        Matcher m = WORD.matcher(lower);
+        StringBuilder out = new StringBuilder(lower.length());
+        String prevWord = null;
+        while (m.find()) {
+            String token = m.group();
+            String replacement = token;
+            boolean recipientSlot = prevWord != null && RECIPIENT_MARKER.matcher(prevWord).matches();
+            if (!recipientSlot && token.length() >= 4 && !TYPO_LEXICON.contains(token)) {
+                int maxDist = token.length() >= 7 ? 2 : 1;
+                Optional<String> fix = FuzzyMatchUtil.closestUnique(token, TYPO_LEXICON, maxDist);
+                if (fix.isPresent() && (token.length() > 5 || fix.get().charAt(0) == token.charAt(0))) {
+                    replacement = fix.get();
+                }
+            }
+            m.appendReplacement(out, Matcher.quoteReplacement(replacement));
+            prevWord = token;
+        }
+        m.appendTail(out);
+        return out.toString();
     }
 
     public ParsedAction detectAction(String message) {

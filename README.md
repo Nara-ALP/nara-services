@@ -74,3 +74,17 @@ Cukup ubah environment variable di `.env`:
 - **Google Gemini Native:** ubah `NARA_AI_PROVIDER=gemini`, `NARA_AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta`, `NARA_AI_CHAT_MODEL=gemini-2.5-flash`.
 - **Mode Offline / Nonaktif:** `NARA_AI_PROVIDER=disabled`.
 - **Arsitektur Target *(Planned — lihat [06_BACKEND_TSD.md](../docs/06_BACKEND_TSD.md))*:** `NARA_AI_PROVIDER=onnx-local` untuk menjalankan model klasifikasi intent **IndoBERT/MiniLM ONNX INT8 + `OUT_OF_SCOPE` Guardrail** langsung di dalam JVM (`Rp0` biaya token).
+
+### Model ONNX lokal (`onnx-local`, default)
+
+`model.quant.onnx` (~120 MB) **tidak** ada di git: ukurannya melebihi batas 100 MB per file GitHub. File ini dibagikan sebagai GitHub Release asset, dan checksum-nya di-commit di `models/nara-intent-onnx/model.sha256`.
+
+```bash
+scripts/fetch-model.sh          # unduh + verifikasi sha256 ke models/nara-intent-onnx/
+```
+
+Kalau file model tidak ada, log startup menampilkan `ONNX NLU model files not found ... OnnxLocalNluProvider disabled`. Dalam kondisi itu, pesan yang tidak tertangkap regex Tier-0 (termasuk yang mengandung typo) hanya dibalas bantuan umum. Saat menjalankan image Docker, mount foldernya:
+
+```bash
+docker run -v "$PWD/models:/app/models:ro" -e NARA_AI_ONNX_MODEL_DIR=/app/models/nara-intent-onnx ... nara-backend
+```

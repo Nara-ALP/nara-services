@@ -40,4 +40,19 @@ class RecipientSlotResolverTest {
         var none = resolver.resolveAliasFromCandidates("tolong kirim ke orang asing 100rb", candidates);
         assertThat(none).isEmpty();
     }
+
+    @Test
+    void resolvesTranspositionAndExtraLetterTyposOnShortNames() {
+        assertThat(resolver.resolveAliasFromCandidates("transfer ke anid 200k", candidates)).contains("Andi Kantor");
+        assertThat(resolver.resolveAliasFromCandidates("transfer ke andii 200k", candidates)).contains("Andi Kantor");
+    }
+
+    @Test
+    void ambiguousFuzzyTypoKeepsDisambiguationInsteadOfPickingFirst() {
+        var twoAndis = List.of(
+                new RecipientCandidate("Andi Wijaya", "Andi Wijaya"),
+                new RecipientCandidate("Andi Pratama", "Andi Pratama")
+        );
+        assertThat(resolver.resolveAliasFromCandidates("transfer ke anid 200k", twoAndis)).contains("andi");
+    }
 }

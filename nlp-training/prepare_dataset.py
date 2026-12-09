@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
 import json
+import random
 import re
 import sys
 from collections import Counter
@@ -24,9 +26,9 @@ TIER0_PATTERNS = {
     "QUEST_PROGRESS": re.compile(r"\b(quest|tantangan|progres|badge|lencana|voucher|reward|hadiah)\b"),
     "SPENDING_ANOMALY": re.compile(r"\b(bengkak|boros|lonjakan|melonjak|anomali|kenapa.*naik|kenapa.*banyak|kebocoran)\b"),
     "MUTATION_QUERY": re.compile(r"\b(habis berapa|berapa|pengeluaran|pemasukan|mutasi|transaksi|jajan|riwayat|cek)\b"),
-    "TX_VERB": re.compile(r"\b(transfer|kirim|tf|isi|topup|top-up|bayar)\b"),
+    "TX_VERB": re.compile(r"\b(transfer(?:in|kan)?|kirim(?:in|kan)?|tf|trf|isi|topup|top-up|bayar)\b"),
     "TOPUP_EWALLET": re.compile(r"\b(isi|topup|top-up|top up|bayar|gopay|ovo|linkaja|ewallet|e-wallet)\b"),
-    "TRANSFER": re.compile(r"\b(transfer|kirim|tf)\b"),
+    "TRANSFER": re.compile(r"\b(transfer(?:in|kan)?|kirim(?:in|kan)?|tf|trf)\b"),
 }
 
 
@@ -49,7 +51,82 @@ def normalize_text(text: str) -> str:
     return " ".join(text.lower().strip().split())
 
 
+# Intent-bearing words: typos are injected here first because that is where a real user's slip
+# hurts classification most (and mirrors what Tier0IndonesianParser.normalizeTypos repairs).
+TYPO_TARGET_WORDS = {
+    "transfer", "transferin", "kirim", "kirimin", "kirimkan", "tf", "trf", "operin", "pindahin", "setorin",
+    "topup", "isi", "gopay", "ovo", "linkaja", "dana", "shopeepay", "saldo", "dompet",
+    "mutasi", "pengeluaran", "pemasukan", "riwayat", "transaksi", "berapa", "habis", "jajan",
+    "bengkak", "boros", "lonjakan", "melonjak", "anomali", "naik",
+    "quest", "tantangan", "progres", "badge", "lencana", "voucher", "reward", "hadiah", "misi", "poin",
+}
+
+QWERTY_ROWS = ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
+QWERTY_NEIGHBOURS: dict[str, str] = {}
+for _r, _row in enumerate(QWERTY_ROWS):
+    for _c, _ch in enumerate(_row):
+        near = []
+        if _c > 0:
+            near.append(_row[_c - 1])
+        if _c < len(_row) - 1:
+            near.append(_row[_c + 1])
+        QWERTY_NEIGHBOURS[_ch] = "".join(near)
+
+
+def corrupt_word(word: str, rng: random.Random) -> str:
+    """One keyboard slip: adjacent swap, dropped letter, doubled letter, or neighbour-key substitution.
+    The first letter is kept, as in most real typos."""
+    if len(word) < 4:
+        return word
+    i = rng.randrange(1, len(word) - 1)
+    op = rng.choice(("swap", "drop", "double", "neighbour"))
+    if op == "swap":
+        return word[:i] + word[i + 1] + word[i] + word[i + 2:]
+    if op == "drop":
+        return word[:i] + word[i + 1:]
+    if op == "double":
+        return word[:i] + word[i] + word[i:]
+    near = QWERTY_NEIGHBOURS.get(word[i], "")
+    return word[:i] + rng.choice(near) + word[i + 1:] if near else word
+
+
+def make_typo_variant(text: str, rng: random.Random) -> str:
+    tokens = text.split()
+    alpha_idx = [i for i, t in enumerate(tokens) if t.isalpha() and len(t) >= 4]
+    if not alpha_idx:
+        return text
+    preferred = [i for i in alpha_idx if tokens[i].lower() in TYPO_TARGET_WORDS]
+    idx = rng.choice(preferred) if preferred and rng.random() < 0.8 else rng.choice(alpha_idx)
+    tokens[idx] = corrupt_word(tokens[idx], rng)
+    return " ".join(tokens)
+
+
+def augment_with_typos(train_records: list[dict], blocked_norms: set[str], variants: int, seed: int) -> list[dict]:
+    """Adds up to `variants` typo copies per TRAIN row (all labels, OOS included so the model does not
+    learn "typo means in-domain"). Copies that collide with any existing train/val text are skipped,
+    so val stays leakage-free."""
+    rng = random.Random(seed)
+    seen = set(blocked_norms)
+    augmented: list[dict] = []
+    for row in train_records:
+        for _ in range(variants):
+            for _attempt in range(5):
+                variant = make_typo_variant(row["text"], rng)
+                norm = normalize_text(variant)
+                if norm not in seen:
+                    seen.add(norm)
+                    augmented.append({"text": variant, "label": row["label"], "subgroup": "aug_typo"})
+                    break
+    return augmented
+
+
 def main() -> int:
+    cli = argparse.ArgumentParser(description="Validate, split and typo-augment the NARA NLU dataset")
+    cli.add_argument("--typo-variants", type=int, default=1,
+                     help="Typo-augmented copies per TRAIN row (0 disables augmentation)")
+    cli.add_argument("--seed", type=int, default=42)
+    args = cli.parse_args()
+
     base_dir = Path(__file__).resolve().parent
     dataset_path = base_dir / "dataset_nara_nlu.jsonl"
     data_dir = base_dir / "data"
@@ -111,6 +188,10 @@ def main() -> int:
         print(f"ERROR: Train/Val leakage detected ({len(overlap)} rows)", file=sys.stderr)
         return 1
 
+    augmented = augment_with_typos(train_records, train_norms | val_norms, args.typo_variants, args.seed)
+    original_train_count = len(train_records)
+    train_records = train_records + augmented
+
     tier0_unknown_count = sum(1 for r in records if simulate_tier0(r["text"]) == "UNKNOWN")
     tier0_oos_false_positive = sum(
         1 for r in records if r["label"] == "OUT_OF_SCOPE" and simulate_tier0(r["text"]) != "UNKNOWN"
@@ -133,6 +214,8 @@ def main() -> int:
     summary = {
         "total_samples": total,
         "train_samples": len(train_records),
+        "train_original_samples": original_train_count,
+        "train_typo_augmented_samples": len(augmented),
         "val_samples": len(val_records),
         "train_val_overlap": len(overlap),
         "oos_ratio": oos_ratio,
@@ -155,7 +238,8 @@ def main() -> int:
 
     print("=== NARA NLU Dataset Validation & Stratified Split Report ===")
     print(f"Total unique samples : {total}")
-    print(f"Train / Val split    : {len(train_records)} / {len(val_records)} (overlap: {len(overlap)})")
+    print(f"Train / Val split    : {original_train_count} / {len(val_records)} (overlap: {len(overlap)})")
+    print(f"Typo augmentation    : +{len(augmented)} train rows (train total {len(train_records)}; val untouched)")
     print(f"OUT_OF_SCOPE ratio   : {oos_ratio * 100:.2f}% ({label_counts['OUT_OF_SCOPE']}/{total})")
     print("\nPer-class distribution:")
     for lbl in ALLOWED_LABELS:

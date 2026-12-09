@@ -65,4 +65,42 @@ class Tier0IndonesianParserTest {
         assertThat(prev.action()).isEqualTo(ParsedAction.MUTATION_QUERY);
         assertThat(prev.mutationCriteria().periodLabel()).contains("bulan lalu");
     }
+
+    @Test
+    void toleratesSingleCharacterTyposInIntentKeywords() {
+        var swapped = parser.parse("trasnfer ke andi 200k");
+        assertThat(swapped.action()).isEqualTo(ParsedAction.TRANSFER);
+        assertThat(swapped.amount()).isEqualTo(200_000L);
+        assertThat(swapped.recipientAlias()).isEqualTo("andi");
+
+        assertThat(parser.parse("kirm ke budi 50rb").action()).isEqualTo(ParsedAction.TRANSFER);
+        assertThat(parser.parse("tranfer ke siti 100rb").action()).isEqualTo(ParsedAction.TRANSFER);
+        assertThat(parser.parse("kirimin rina 300k").action()).isEqualTo(ParsedAction.TRANSFER);
+        assertThat(parser.parse("trf ke tania 750rb").action()).isEqualTo(ParsedAction.TRANSFER);
+
+        var topup = parser.parse("topup gopya 100rb");
+        assertThat(topup.action()).isEqualTo(ParsedAction.TOPUP_EWALLET);
+        assertThat(topup.ewalletProvider()).isEqualTo("GOPAY");
+
+        var mut = parser.parse("cek mutsi bulan lalu");
+        assertThat(mut.action()).isEqualTo(ParsedAction.MUTATION_QUERY);
+    }
+
+    @Test
+    void typoNormalizationLeavesNamesAmountsAndCorrectWordsAlone() {
+        assertThat(parser.normalizeTypos("cek mutasi bulan lalu")).isEqualTo("cek mutasi bulan lalu");
+        // Names in the recipient slot are never "corrected" into keywords (boris -> boros, karim -> kirim).
+        assertThat(parser.parse("transfer ke boris 100k").action()).isEqualTo(ParsedAction.TRANSFER);
+        assertThat(parser.parse("transfer ke boris 100k").recipientAlias()).isEqualTo("boris");
+        assertThat(parser.normalizeTypos("kirim ke karim 50rb")).isEqualTo("kirim ke karim 50rb");
+        // Amount words are outside the lexicon, so "juna" never becomes "juta".
+        assertThat(parser.normalizeTypos("kasih juna sejuta")).isEqualTo("kasih juna sejuta");
+        assertThat(parser.parseIndonesianAmount("transfer ke juna 200k")).isEqualTo(200_000L);
+    }
+
+    @Test
+    void stripsTrailingConversationalFillersFromRecipient() {
+        assertThat(parser.parse("transfer ke andi 200k aja").recipientAlias()).isEqualTo("andi");
+        assertThat(parser.parse("kirim ke budi 50rb deh").recipientAlias()).isEqualTo("budi");
+    }
 }

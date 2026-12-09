@@ -1,5 +1,6 @@
 package id.bni.nara.module.assistant.parser;
 
+import id.bni.nara.common.util.FuzzyMatchUtil;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -17,6 +18,7 @@ public class RecipientSlotResolver {
     }
 
     private static final double MIN_MATCH_SCORE = 0.72;
+    private static final double EPS = 1e-9;
 
     private static final Pattern AMOUNT_UNIT = Pattern.compile(
             "(?:rp\\s*)?\\d+(?:[.,]\\d+)?\\s*(?:rb|ribu|k|jt|juta)?\\b",
@@ -84,6 +86,8 @@ public class RecipientSlotResolver {
         double bestScore = 0.0;
         String bestExactToken = null;
         String bestCandidateQuery = null;
+        String bestMatchedToken = null;
+        int candidatesAtBest = 0;
 
         for (RecipientCandidate cand : candidates) {
             List<String> nameTokens = new ArrayList<>();
@@ -115,22 +119,34 @@ public class RecipientSlotResolver {
             }
 
             double finalScore = Math.min(1.0 + (Math.max(0, exactHits - 1) * 0.1), candidateBest + (exactHits > 1 ? 0.1 : 0.0));
-            if (finalScore >= MIN_MATCH_SCORE && finalScore > bestScore) {
+            if (finalScore + EPS < MIN_MATCH_SCORE) {
+                continue;
+            }
+            if (finalScore > bestScore + EPS) {
                 bestScore = finalScore;
                 boolean isExact = candidateBest >= 0.999;
                 bestExactToken = isExact ? candidateMatchedToken : null;
+                bestMatchedToken = candidateMatchedToken;
                 bestCandidateQuery = (cand.aliasName() != null && !cand.aliasName().isBlank())
                         ? cand.aliasName().trim()
                         : cand.accountHolderName().trim();
+                candidatesAtBest = 1;
+            } else if (Math.abs(finalScore - bestScore) <= EPS) {
+                candidatesAtBest++;
             }
         }
 
-        if (bestScore < MIN_MATCH_SCORE) {
+        if (bestScore + EPS < MIN_MATCH_SCORE) {
             return Optional.empty();
         }
         // Returning matched canonical token on exact hit preserves AssistantService disambiguation
         // (e.g. "siti" -> matches both "Siti Rahmawati" & "Siti Aminah"), while fuzzy typo resolves cleanly.
-        return Optional.of(bestExactToken != null ? bestExactToken : bestCandidateQuery);
+        // A fuzzy typo that fits several recipients equally well ("anid" vs two "Andi" contacts) also
+        // returns the shared name token so the user still has to pick, instead of silently taking the first.
+        if (bestExactToken != null) {
+            return Optional.of(bestExactToken);
+        }
+        return Optional.of(candidatesAtBest > 1 ? bestMatchedToken : bestCandidateQuery);
     }
 
     static List<String> extractCandidateTokens(String message) {
@@ -167,32 +183,18 @@ public class RecipientSlotResolver {
             return 1.0;
         }
         int minLen = Math.min(a.length(), b.length());
-        if (minLen >= 3 && (a.startsWith(b) || b.startsWith(a))) {
-            return 0.88 * ((double) minLen / Math.max(a.length(), b.length()));
-        }
         int maxLen = Math.max(a.length(), b.length());
+        double prefixScore = (minLen >= 3 && (a.startsWith(b) || b.startsWith(a)))
+                ? 0.88 * ((double) minLen / maxLen)
+                : 0.0;
         if (maxLen < 3) {
-            return 0.0;
+            return prefixScore;
         }
-        int dist = levenshtein(a, b);
+        // Edit score is checked even for prefix pairs: "andii" is 1 edit from "andi" (0.768) while
+        // the prefix rule alone would only give 0.704 and miss the threshold.
+        int dist = FuzzyMatchUtil.osaDistance(a, b);
         double ratio = 1.0 - ((double) dist / maxLen);
-        return ratio >= 0.72 ? ratio * 0.96 : 0.0;
-    }
-
-    private static int levenshtein(String s1, String s2) {
-        int[] prev = new int[s2.length() + 1];
-        for (int j = 0; j <= s2.length(); j++) {
-            prev[j] = j;
-        }
-        for (int i = 1; i <= s1.length(); i++) {
-            int[] curr = new int[s2.length() + 1];
-            curr[0] = i;
-            for (int j = 1; j <= s2.length(); j++) {
-                int cost = (s1.charAt(i - 1) == s2.charAt(j - 1)) ? 0 : 1;
-                curr[j] = Math.min(Math.min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
-            }
-            prev = curr;
-        }
-        return prev[s2.length()];
+        double editScore = ratio + EPS >= 0.72 ? ratio * 0.96 : 0.0;
+        return Math.max(prefixScore, editScore);
     }
 }

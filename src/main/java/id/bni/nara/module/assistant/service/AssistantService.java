@@ -88,6 +88,7 @@ public class AssistantService {
     private final PrivacyService privacyService;
     private final ObjectMapper objectMapper;
     private final FeeProperties feeProperties;
+    private final TransferFollowUpService transferFollowUpService;
 
     public AssistantService(
             JdbcTemplate jdbcTemplate,
@@ -103,7 +104,8 @@ public class AssistantService {
             QuestSyncService questSyncService,
             PrivacyService privacyService,
             ObjectMapper objectMapper,
-            FeeProperties feeProperties
+            FeeProperties feeProperties,
+            TransferFollowUpService transferFollowUpService
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.accountRepository = accountRepository;
@@ -119,6 +121,7 @@ public class AssistantService {
         this.privacyService = privacyService;
         this.objectMapper = objectMapper;
         this.feeProperties = feeProperties;
+        this.transferFollowUpService = transferFollowUpService;
     }
 
     @Transactional
@@ -135,6 +138,12 @@ public class AssistantService {
         String ewalletHint = null;
         ParsedMutationCriteria mutCriteria = null;
         boolean outOfScopeDetected = false;
+        TransferFollowUpService.ActiveDraft followUpDraft = null;
+        TransferFollowUpService.FollowUpSlots followUpSlots = null;
+        AssistantChatRequest effectiveReq = req;
+        AssistantChatResponse confirmationResponse = null;
+        boolean confirmationIsSuggestion = false;
+        boolean confirmationHandled = false;
 
         // Guardrail Layer 1: block gibberish & prompt-injection/override before Tier-0 regex or ONNX runs
         if (PromptGuardrail.checkPreFilterRejection(message).isPresent()) {
@@ -150,10 +159,116 @@ public class AssistantService {
             ewalletHint = t0.ewalletHint();
             mutCriteria = t0.mutationCriteria();
 
+            // Answer to "Tidak ada nama rino ... maksudnya Rina?": a draft is only created after the user
+            // confirms (tap a card, "iya", or typing the name). "bukan" asks for the name again.
+            boolean hasSelectedOption = req.selectedOptionId() != null && !req.selectedOptionId().isBlank();
+            if (resolvedAction == ParsedAction.UNKNOWN || hasSelectedOption) {
+                Optional<TransferFollowUpService.PendingSuggestion> pending =
+                        transferFollowUpService.findPendingSuggestion(userId, req.sessionId());
+                if (pending.isPresent()) {
+                    TransferFollowUpService.PendingSuggestion ps = pending.get();
+                    TransferFollowUpService.ConfirmationReply reply = transferFollowUpService.classifyReply(message);
+                    TransferFollowUpService.SuggestedRecipient chosen = null;
+                    if (hasSelectedOption) {
+                        chosen = ps.candidates().stream()
+                                .filter(c -> c.id().equals(req.selectedOptionId().trim()))
+                                .findFirst().orElse(null);
+                    }
+                    if (chosen == null && reply == TransferFollowUpService.ConfirmationReply.YES && ps.candidates().size() == 1) {
+                        chosen = ps.candidates().getFirst();
+                    }
+                    if (chosen == null && reply != TransferFollowUpService.ConfirmationReply.NO) {
+                        chosen = transferFollowUpService.pickCandidateByName(message, ps.candidates()).orElse(null);
+                    }
+
+                    if (chosen != null) {
+                        confirmationHandled = true;
+                        effectiveReq = new AssistantChatRequest(req.sessionId(), req.message(),
+                                req.preferredSourceAccountId(), chosen.id(), req.intentHint());
+                        resolvedAction = ParsedAction.TRANSFER;
+                        resolvedAmount = ps.amount();
+                        recipientAlias = chosen.displayName();
+                        modelVersion = "tier0-context-v1";
+                        // Confirming a new recipient for an existing draft revises that draft.
+                        Optional<TransferFollowUpService.ActiveDraft> active =
+                                transferFollowUpService.findActiveDraft(userId, req.sessionId());
+                        if (active.isPresent()) {
+                            followUpDraft = active.get();
+                            followUpSlots = new TransferFollowUpService.FollowUpSlots(ps.amount(), null, null);
+                        }
+                    } else if (reply == TransferFollowUpService.ConfirmationReply.NO) {
+                        confirmationHandled = true;
+                        resolvedAction = ParsedAction.TRANSFER;
+                        modelVersion = "tier0-context-v1";
+                        confirmationResponse = new AssistantChatResponse(null, "CLARIFICATION",
+                                "Oke, bukan itu. Siapa nama penerimanya? Sebutkan nama dan nominalnya ya, misalnya \"Transfer ke Rina 200rb\".",
+                                null);
+                    } else if (reply == TransferFollowUpService.ConfirmationReply.YES) {
+                        // "iya" while several contacts were suggested: ask which one, keep the suggestion pending.
+                        confirmationHandled = true;
+                        confirmationIsSuggestion = true;
+                        resolvedAction = ParsedAction.TRANSFER;
+                        resolvedAmount = ps.amount();
+                        recipientAlias = ps.queryName();
+                        modelVersion = "tier0-context-v1";
+                        List<Map<String, Object>> rows = ps.candidates().stream()
+                                .map(c -> findRecipientById(userId, c.id()).orElse(null))
+                                .filter(Objects::nonNull)
+                                .toList();
+                        confirmationResponse = new AssistantChatResponse(null, "DISAMBIGUATION",
+                                "Ada beberapa kontak yang mirip dengan \"" + ps.queryName()
+                                        + "\". Pilih salah satu di bawah atau sebutkan namanya ya.",
+                                buildDisambiguationPayload(ps.queryName(), ps.amount(), rows));
+                    }
+                    // Otherwise the user moved on to something else: route the message normally.
+                }
+            }
+
+            // Multi-turn context: a slot-only message ("jadinya 500k aja deh", "eh ke budi aja",
+            // "pakai rekening bisnis") revises this session's active transfer draft. Complete new
+            // commands ("transfer ke budi 100k") and other intents (mutasi, topup, quest) skip this.
+            boolean fullTransferCommand = resolvedAction == ParsedAction.TRANSFER
+                    && recipientAlias != null && resolvedAmount != null;
+            LlmNluProvider activeProvider = null;
+            Optional<ExtractedNluIntent> nluOpt = null;
+            if (!confirmationHandled
+                    && (resolvedAction == ParsedAction.UNKNOWN || resolvedAction == ParsedAction.TRANSFER) && !fullTransferCommand) {
+                Optional<TransferFollowUpService.ActiveDraft> active =
+                        transferFollowUpService.findActiveDraft(userId, req.sessionId());
+                if (active.isPresent()) {
+                    TransferFollowUpService.FollowUpSlots slots = transferFollowUpService.extractSlots(userId, message);
+                    // An amount inside other words is weak evidence: "kenapa saldo 500k ku hilang" is an anomaly
+                    // question, not a revision. When Tier-0 is unsure, let the NLU model veto a confident other intent.
+                    // Bare "300k aja" is skipped: the model sees too little context and may guess TOPUP.
+                    if (!slots.isEmpty() && resolvedAction == ParsedAction.UNKNOWN
+                            && !transferFollowUpService.isBareAmountRevision(message)) {
+                        activeProvider = aiProviderRouter.activeLlmProvider();
+                        nluOpt = activeProvider.extractIntent(message);
+                        boolean otherIntent = nluOpt.isPresent()
+                                && nluOpt.get().confidence() >= 0.45
+                                && mapLlmAction(nluOpt.get().action()) != ParsedAction.TRANSFER
+                                && mapLlmAction(nluOpt.get().action()) != ParsedAction.UNKNOWN;
+                        if (otherIntent) {
+                            slots = new TransferFollowUpService.FollowUpSlots(null, null, null);
+                        }
+                    }
+                    if (!slots.isEmpty()) {
+                        followUpDraft = active.get();
+                        followUpSlots = slots;
+                        resolvedAction = ParsedAction.TRANSFER;
+                        modelVersion = "tier0-context-v1";
+                        resolvedAmount = slots.amount() != null ? slots.amount() : followUpDraft.amount();
+                        recipientAlias = slots.recipientQuery() != null ? slots.recipientQuery() : followUpDraft.holderName();
+                    }
+                }
+            }
+
             // Tier-1 Local ONNX BERT (default) or Tier-2 Cloud LLM fallback when Tier-0 returns UNKNOWN
             if (resolvedAction == ParsedAction.UNKNOWN) {
-                LlmNluProvider activeProvider = aiProviderRouter.activeLlmProvider();
-                Optional<ExtractedNluIntent> nluOpt = activeProvider.extractIntent(message);
+                if (nluOpt == null) {
+                    activeProvider = aiProviderRouter.activeLlmProvider();
+                    nluOpt = activeProvider.extractIntent(message);
+                }
                 if (nluOpt.isPresent()) {
                     ExtractedNluIntent nlu = nluOpt.get();
                     boolean isTier1Slm = "onnx-bert-v1".equals(activeProvider.providerId());
@@ -195,18 +310,27 @@ public class AssistantService {
         final Long finalAmount = resolvedAmount;
 
         final ParsedAction finalAction = resolvedAction;
+        final String parentIntentId = followUpDraft != null ? followUpDraft.intentId() : null;
         java.util.function.BiConsumer<String, AssistantPayload> persistIntentNow = (outcome, payload) -> {
             long latencyMs = Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
-            logIntent(userId, intentId, req.sessionId(), inputChannel,
+            logIntent(userId, intentId, parentIntentId, req.sessionId(), inputChannel,
                     finalAction.name(),
                     outcome, finalAlias, finalAmount, message, finalModelVersion, finalRoutingTier, latencyMs, payload);
         };
+        final TransferFollowUpService.ActiveDraft finalFollowUpDraft = followUpDraft;
+        final TransferFollowUpService.FollowUpSlots finalFollowUpSlots = followUpSlots;
+        final AssistantChatRequest routedReq = effectiveReq;
 
         boolean[] alreadyLogged = {false};
         AssistantChatResponse response = outOfScopeDetected
                 ? new AssistantChatResponse(intentId, "OUT_OF_SCOPE", OUT_OF_SCOPE_REPLY, null)
+                : confirmationResponse != null
+                ? new AssistantChatResponse(intentId, confirmationResponse.intentType(),
+                        confirmationResponse.replyText(), confirmationResponse.payload())
                 : switch (resolvedAction) {
-                    case TRANSFER -> handleTransferIntent(userId, intentId, req, recipientAlias, resolvedAmount, persistIntentNow, alreadyLogged);
+                    case TRANSFER -> finalFollowUpDraft != null
+                            ? handleTransferFollowUp(userId, intentId, routedReq, finalFollowUpDraft, finalFollowUpSlots, persistIntentNow, alreadyLogged)
+                            : handleTransferIntent(userId, intentId, routedReq, recipientAlias, resolvedAmount, persistIntentNow, alreadyLogged);
                     case TOPUP_EWALLET -> handleTopupEwalletIntent(userId, intentId, req, ewalletProvider, ewalletHint, resolvedAmount, persistIntentNow, alreadyLogged);
                     case MUTATION_QUERY -> handleMutationQuery(userId, intentId, mutCriteria);
                     case SPENDING_ANOMALY -> handleSpendingAnomaly(userId, intentId);
@@ -221,8 +345,15 @@ public class AssistantService {
 
         if (!alreadyLogged[0]) {
             long latencyMs = Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
-            logIntent(userId, intentId, req.sessionId(), inputChannel, resolvedAction.name(),
-                    response.intentType(), recipientAlias, resolvedAmount, message, modelVersion, routingTier, latencyMs, response.payload());
+            String outcome = confirmationIsSuggestion ? TransferFollowUpService.SUGGESTION_OUTCOME : response.intentType();
+            logIntent(userId, intentId, parentIntentId, req.sessionId(), inputChannel, resolvedAction.name(),
+                    outcome, recipientAlias, resolvedAmount, message, modelVersion, routingTier, latencyMs, response.payload());
+        }
+
+        // Only the newest draft of a session stays executable; superseded drafts are cancelled so a
+        // stale confirmation card fails with DRAFT_EXPIRED instead of sending the old amount.
+        if ("TRANSFER_INTENT".equals(response.intentType())) {
+            transferFollowUpService.cancelOtherSessionDrafts(userId, req.sessionId(), intentId);
         }
 
         return response;
@@ -233,17 +364,10 @@ public class AssistantService {
             java.util.function.BiConsumer<String, AssistantPayload> persistIntentNow, boolean[] alreadyLogged
     ) {
         if (req.selectedOptionId() != null && !req.selectedOptionId().isBlank()) {
-            List<Map<String, Object>> selected = jdbcTemplate.queryForList(
-                    """
-                    SELECT r.id, r.account_holder_name, r.bank_code, b.short_name AS bank_name, r.account_number
-                    FROM RECIPIENTS r JOIN BANKS b ON b.bank_code = r.bank_code
-                    WHERE r.id = ? AND r.user_id = ? AND r.deleted_at IS NULL
-                    """,
-                    req.selectedOptionId().trim(), userId
-            );
-            if (!selected.isEmpty()) {
+            Optional<Map<String, Object>> selected = findRecipientById(userId, req.selectedOptionId().trim());
+            if (selected.isPresent()) {
                 return prepareTransferDraftResponse(userId, intentId, req.preferredSourceAccountId(),
-                        selected.getFirst(), amount, persistIntentNow, alreadyLogged);
+                        selected.get(), amount, persistIntentNow, alreadyLogged);
             }
         }
 
@@ -255,17 +379,12 @@ public class AssistantService {
             );
         }
 
-        List<Map<String, Object>> matches = jdbcTemplate.queryForList(
-                """
-                SELECT r.id, r.alias_name, r.account_holder_name, r.bank_code, b.short_name AS bank_name, r.account_number
-                FROM RECIPIENTS r
-                JOIN BANKS b ON b.bank_code = r.bank_code
-                WHERE r.user_id = ? AND r.deleted_at IS NULL
-                  AND (LOWER(COALESCE(r.alias_name, '')) LIKE ? OR LOWER(r.account_holder_name) LIKE ?)
-                ORDER BY r.is_saved DESC, r.last_transferred_at DESC NULLS LAST
-                """,
-                userId, "%" + recipientQuery.toLowerCase() + "%", "%" + recipientQuery.toLowerCase() + "%"
-        );
+        RecipientLookup lookup = findRecipientMatchesWithFuzzyFallback(userId, recipientQuery, req.message());
+        List<Map<String, Object>> matches = lookup.matches();
+
+        if (!matches.isEmpty() && lookup.fuzzy()) {
+            return suggestRecipients(intentId, recipientQuery, amount, matches, persistIntentNow, alreadyLogged);
+        }
 
         if (matches.isEmpty()) {
             return new AssistantChatResponse(
@@ -276,31 +395,188 @@ public class AssistantService {
         }
 
         if (matches.size() > 1) {
-            List<AssistantRecipientCandidateDto> candidates = matches.stream()
-                    .map(m -> {
-                        String holder = String.valueOf(m.get("ACCOUNT_HOLDER_NAME"));
-                        String acc = String.valueOf(m.get("ACCOUNT_NUMBER"));
-                        return new AssistantRecipientCandidateDto(
-                                String.valueOf(m.get("ID")),
-                                m.get("ALIAS_NAME") != null ? String.valueOf(m.get("ALIAS_NAME")) : holder,
-                                holder,
-                                String.valueOf(m.get("BANK_CODE")),
-                                String.valueOf(m.get("BANK_NAME")),
-                                acc,
-                                AccountMaskingUtil.last4Digits(acc),
-                                AccountMaskingUtil.extractInitials(holder)
-                        );
-                    })
-                    .toList();
-            return new AssistantChatResponse(
-                    intentId, "DISAMBIGUATION",
-                    "Saya menemukan lebih dari satu penerima bernama \"" + recipientQuery + "\". Pilih salah satu di bawah ini ya:",
-                    new AssistantDisambiguationPayload("DISAMBIGUATION", recipientQuery, amount, candidates)
-            );
+            return buildDisambiguationResponse(intentId, recipientQuery, amount, matches);
         }
 
         return prepareTransferDraftResponse(userId, intentId, req.preferredSourceAccountId(),
                 matches.getFirst(), amount, persistIntentNow, alreadyLogged);
+    }
+
+    /**
+     * Follow-up turn for an active session draft: merges the newly mentioned slots (amount, recipient,
+     * source account) over the previous draft, then builds a fresh draft through the normal checks
+     * (balance, extreme amount). The old draft is cancelled by {@link #chat} once the new one exists.
+     */
+    private AssistantChatResponse handleTransferFollowUp(
+            String userId, String intentId, AssistantChatRequest req,
+            TransferFollowUpService.ActiveDraft draft, TransferFollowUpService.FollowUpSlots slots,
+            java.util.function.BiConsumer<String, AssistantPayload> persistIntentNow, boolean[] alreadyLogged
+    ) {
+        Long amount = slots.amount() != null ? slots.amount() : draft.amount();
+
+        Map<String, Object> recipient = null;
+        if (req.selectedOptionId() != null && !req.selectedOptionId().isBlank()) {
+            recipient = findRecipientById(userId, req.selectedOptionId().trim()).orElse(null);
+        }
+        if (recipient == null && slots.recipientQuery() != null) {
+            RecipientLookup lookup = findRecipientMatchesWithFuzzyFallback(userId, slots.recipientQuery(), req.message());
+            List<Map<String, Object>> matches = lookup.matches();
+            if (!matches.isEmpty() && lookup.fuzzy()) {
+                return suggestRecipients(intentId, slots.recipientQuery(), amount, matches, persistIntentNow, alreadyLogged);
+            }
+            if (matches.size() > 1) {
+                return buildDisambiguationResponse(intentId, slots.recipientQuery(), amount, matches);
+            }
+            if (matches.size() == 1) {
+                recipient = matches.getFirst();
+            } else if (slots.amount() == null && slots.sourceAccount() == null) {
+                // The recipient was the only thing the user changed, so tell them it was not found.
+                return new AssistantChatResponse(
+                        intentId, "NOT_FOUND",
+                        "Saya belum menemukan penerima bernama \"" + slots.recipientQuery() + "\" di daftar tersimpan atau riwayatmu.",
+                        new AssistantNotFoundPayload("NOT_FOUND", slots.recipientQuery())
+                );
+            }
+            // Otherwise the "ke/buat ..." phrase was not a name ("500k aja buat bayar kos"); keep the current recipient.
+        }
+        if (recipient == null) {
+            recipient = findRecipientById(userId, draft.recipientId()).orElse(null);
+        }
+        if (recipient == null) {
+            return new AssistantChatResponse(intentId, "CLARIFICATION",
+                    "Penerima di draf sebelumnya sudah tidak tersedia. Sebutkan nama penerima dan nominalnya ya.", null);
+        }
+
+        String sourceId = slots.sourceAccount() != null
+                ? slots.sourceAccount().getId()
+                : (draft.sourceAccountId() != null ? draft.sourceAccountId() : req.preferredSourceAccountId());
+
+        AssistantChatResponse res = prepareTransferDraftResponse(
+                userId, intentId, sourceId, recipient, amount, persistIntentNow, alreadyLogged);
+        if (!"TRANSFER_INTENT".equals(res.intentType())) {
+            return res;
+        }
+
+        String holder = String.valueOf(recipient.get("ACCOUNT_HOLDER_NAME"));
+        List<String> changes = new ArrayList<>();
+        if (amount != null && !Objects.equals(amount, draft.amount())) {
+            changes.add("nominal jadi " + IdrFormatter.formatIdr(amount));
+        }
+        if (!String.valueOf(recipient.get("ID")).equals(draft.recipientId())) {
+            changes.add("penerima jadi " + holder);
+        }
+        if (slots.sourceAccount() != null && !slots.sourceAccount().getId().equals(draft.sourceAccountId())) {
+            changes.add("rekening sumber jadi " + slots.sourceAccount().getProductName());
+        }
+        String reply = changes.isEmpty()
+                ? "Draf transfer ke " + holder + " sudah diperbarui. Cek detailnya dulu sebelum lanjut ke konfirmasi & PIN ya."
+                : "Oke, " + String.join(", ", changes) + ". Draf transfer ke " + holder
+                        + " sudah diperbarui — cek lagi sebelum lanjut ke konfirmasi & PIN ya.";
+        return new AssistantChatResponse(res.intentId(), res.intentType(), reply, res.payload());
+    }
+
+    private Optional<Map<String, Object>> findRecipientById(String userId, String recipientId) {
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                """
+                SELECT r.id, r.alias_name, r.account_holder_name, r.bank_code, b.short_name AS bank_name, r.account_number
+                FROM RECIPIENTS r JOIN BANKS b ON b.bank_code = r.bank_code
+                WHERE r.id = ? AND r.user_id = ? AND r.deleted_at IS NULL
+                """,
+                recipientId, userId
+        );
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.getFirst());
+    }
+
+    private List<Map<String, Object>> findRecipientMatches(String userId, String query) {
+        String like = "%" + query.toLowerCase() + "%";
+        return jdbcTemplate.queryForList(
+                """
+                SELECT r.id, r.alias_name, r.account_holder_name, r.bank_code, b.short_name AS bank_name, r.account_number
+                FROM RECIPIENTS r
+                JOIN BANKS b ON b.bank_code = r.bank_code
+                WHERE r.user_id = ? AND r.deleted_at IS NULL
+                  AND (LOWER(COALESCE(r.alias_name, '')) LIKE ? OR LOWER(r.account_holder_name) LIKE ?)
+                ORDER BY r.is_saved DESC, r.last_transferred_at DESC NULLS LAST
+                """,
+                userId, like, like
+        );
+    }
+
+    /** Recipient rows plus whether they came from fuzzy matching (the user's text did not match exactly). */
+    private record RecipientLookup(List<Map<String, Object>> matches, boolean fuzzy) {
+    }
+
+    /**
+     * Substring match first; when that finds nobody (typo such as "rino" or "anid"), retry once with the
+     * fuzzy {@link RecipientSlotResolver} result. Fuzzy hits are never drafted directly: callers turn them
+     * into a "did you mean ...?" suggestion that the user must confirm.
+     */
+    private RecipientLookup findRecipientMatchesWithFuzzyFallback(String userId, String query, String message) {
+        List<Map<String, Object>> matches = findRecipientMatches(userId, query);
+        if (!matches.isEmpty()) {
+            return new RecipientLookup(matches, false);
+        }
+        Optional<String> fuzzy = recipientSlotResolver.resolveAliasForUser(userId, message);
+        if (fuzzy.isPresent() && !fuzzy.get().equalsIgnoreCase(query)) {
+            return new RecipientLookup(findRecipientMatches(userId, fuzzy.get()), true);
+        }
+        return new RecipientLookup(matches, false);
+    }
+
+    /**
+     * "Tidak ada nama "rino" di kontak kamu. Apa mungkin yang kamu maksud RINA KARTIKA SARI?" Rendered with
+     * the existing DISAMBIGUATION cards; logged as {@link TransferFollowUpService#SUGGESTION_OUTCOME} so the
+     * next message ("iya", "bukan", a name) is read as the answer. No draft is created yet.
+     */
+    private AssistantChatResponse suggestRecipients(
+            String intentId, String typedName, Long amount, List<Map<String, Object>> matches,
+            java.util.function.BiConsumer<String, AssistantPayload> persistIntentNow, boolean[] alreadyLogged
+    ) {
+        AssistantDisambiguationPayload payload = buildDisambiguationPayload(typedName, amount, matches);
+        String reply;
+        if (matches.size() == 1) {
+            AssistantRecipientCandidateDto only = payload.candidates().getFirst();
+            reply = "Tidak ada nama \"" + typedName + "\" di kontak kamu. Apa mungkin yang kamu maksud "
+                    + only.aliasName() + "? Balas \"iya\" untuk lanjut, atau pilih kontaknya di bawah.";
+        } else {
+            reply = "Tidak ada nama \"" + typedName + "\" di kontak kamu. Apa mungkin yang kamu maksud salah satu dari ini? "
+                    + "Pilih kontaknya di bawah atau sebutkan namanya ya.";
+        }
+        persistIntentNow.accept(TransferFollowUpService.SUGGESTION_OUTCOME, payload);
+        alreadyLogged[0] = true;
+        return new AssistantChatResponse(intentId, "DISAMBIGUATION", reply, payload);
+    }
+
+    private AssistantChatResponse buildDisambiguationResponse(
+            String intentId, String recipientQuery, Long amount, List<Map<String, Object>> matches
+    ) {
+        return new AssistantChatResponse(
+                intentId, "DISAMBIGUATION",
+                "Saya menemukan lebih dari satu penerima bernama \"" + recipientQuery + "\". Pilih salah satu di bawah ini ya:",
+                buildDisambiguationPayload(recipientQuery, amount, matches)
+        );
+    }
+
+    private AssistantDisambiguationPayload buildDisambiguationPayload(
+            String recipientQuery, Long amount, List<Map<String, Object>> matches
+    ) {
+        List<AssistantRecipientCandidateDto> candidates = matches.stream()
+                .map(m -> {
+                    String holder = String.valueOf(m.get("ACCOUNT_HOLDER_NAME"));
+                    String acc = String.valueOf(m.get("ACCOUNT_NUMBER"));
+                    return new AssistantRecipientCandidateDto(
+                            String.valueOf(m.get("ID")),
+                            m.get("ALIAS_NAME") != null ? String.valueOf(m.get("ALIAS_NAME")) : holder,
+                            holder,
+                            String.valueOf(m.get("BANK_CODE")),
+                            String.valueOf(m.get("BANK_NAME")),
+                            acc,
+                            AccountMaskingUtil.last4Digits(acc),
+                            AccountMaskingUtil.extractInitials(holder)
+                    );
+                })
+                .toList();
+        return new AssistantDisambiguationPayload("DISAMBIGUATION", recipientQuery, amount, candidates);
     }
 
     private AssistantChatResponse prepareTransferDraftResponse(
@@ -882,7 +1158,7 @@ public class AssistantService {
     }
 
     private void logIntent(
-            String userId, String intentId, String sessionId, String channel,
+            String userId, String intentId, String parentIntentId, String sessionId, String channel,
             String action, String outcome, String alias, Long amount, String rawMessage,
             String modelVersion, String tier, long latencyMs, AssistantPayload payload
     ) {
@@ -897,13 +1173,13 @@ public class AssistantService {
         jdbcTemplate.update(
                 """
                 INSERT INTO ASSISTANT_INTENT_LOGS (
-                    id, user_id, session_id, input_channel, detected_action, outcome_code,
+                    id, user_id, parent_intent_id, session_id, input_channel, detected_action, outcome_code,
                     extracted_alias, extracted_amount, candidates_json, message_redacted,
                     nlu_model_version, routing_tier, latency_ms
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                intentId, userId, sessionId, channel, action, outcome,
+                intentId, userId, parentIntentId, sessionId, channel, action, outcome,
                 alias, amount, candJson, redacted, modelVersion, tier, latencyMs
         );
     }

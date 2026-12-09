@@ -53,6 +53,51 @@ UNSEEN_PROBES = [
     ("zxcvbnm asdfgh 999888 ???", "OUT_OF_SCOPE"),
 ]
 
+# Unseen keyboard-slip probes (transposed / dropped / doubled / neighbour-key letters). Never in the
+# dataset or its augmentation; includes typo'd OOS so "typo == in-domain" shortcuts are caught.
+TYPO_PROBES = [
+    ("trasnfer ke andi 200k", "TRANSFER"),
+    ("tolong kirm duit ke budi 50rb", "TRANSFER"),
+    ("tarnsfer ke siti seratus ribu", "TRANSFER"),
+    ("kirimn ke rina 75rb dong", "TRANSFER"),
+    ("transefr ke dewi 300k sekarang", "TRANSFER"),
+    ("topu gopay 100rb", "TOPUP_EWALLET"),
+    ("isi gopya cepek dong", "TOPUP_EWALLET"),
+    ("top up ovoo 50rb ya", "TOPUP_EWALLET"),
+    ("cek mutsi bulan lalu", "MUTATION_QUERY"),
+    ("pengeluran makan bulan ini berapa", "MUTATION_QUERY"),
+    ("riwyat transaksi oktober dong", "MUTATION_QUERY"),
+    ("kenapa pengeluaranku bengakk bulan ini", "SPENDING_ANOMALY"),
+    ("ada lonjkan pengeluaran gak bulan ini", "SPENDING_ANOMALY"),
+    ("progres qeust harian aku gimana", "QUEST_PROGRESS"),
+    ("voucer reward ku ada berapa", "QUEST_PROGRESS"),
+    ("resep nasi gorng enak dong", "OUT_OF_SCOPE"),
+    ("siapa presdien pertama indonesia", "OUT_OF_SCOPE"),
+    ("cuaca jakrta besok gimana", "OUT_OF_SCOPE"),
+    ("jelasin teori relativtas einstein", "OUT_OF_SCOPE"),
+]
+
+
+def evaluate_probes(ort_session, hf_tok, probes, max_length, conf_thresh, margin_thresh):
+    texts = [t for t, _ in probes]
+    logits, _ = run_onnx_inference(ort_session, hf_tok, texts, max_length)
+    probs = softmax(logits)
+    details = []
+    correct = 0
+    for (text, expected), probs_row in zip(probes, probs):
+        pred, p1, margin = apply_dual_gate(probs_row, conf_thresh, margin_thresh)
+        ok = pred == expected
+        correct += int(ok)
+        details.append({
+            "text": text,
+            "expected": expected,
+            "predicted": pred,
+            "p1": round(p1, 4),
+            "margin": round(margin, 4),
+            "pass": ok,
+        })
+    return correct, details
+
 
 class IntentDataset(Dataset):
     def __init__(self, rows: list[dict], tokenizer, max_length: int):
@@ -345,24 +390,10 @@ def main() -> int:
     conf_mat = confusion_matrix(val_true, gated_preds, labels=LABELS).tolist()
 
     # Unseen probe verification
-    probe_texts = [t for t, _ in UNSEEN_PROBES]
-    probe_expected = [lbl for _, lbl in UNSEEN_PROBES]
-    probe_logits, _ = run_onnx_inference(ort_session, hf_tok, probe_texts, args.max_length)
-    probe_probs = softmax(probe_logits)
-    probe_details = []
-    probe_correct = 0
-    for text, expected, probs_row in zip(probe_texts, probe_expected, probe_probs):
-        pred, p1, margin = apply_dual_gate(probs_row, args.conf_threshold, args.margin_threshold)
-        ok = pred == expected
-        probe_correct += int(ok)
-        probe_details.append({
-            "text": text,
-            "expected": expected,
-            "predicted": pred,
-            "p1": round(p1, 4),
-            "margin": round(margin, 4),
-            "pass": ok,
-        })
+    probe_correct, probe_details = evaluate_probes(
+        ort_session, hf_tok, UNSEEN_PROBES, args.max_length, args.conf_threshold, args.margin_threshold)
+    typo_correct, typo_details = evaluate_probes(
+        ort_session, hf_tok, TYPO_PROBES, args.max_length, args.conf_threshold, args.margin_threshold)
 
     model_size_mb = round(quant_path.stat().st_size / (1024 * 1024), 2)
     p50_ms = round(float(np.percentile(latencies_ms, 50)), 2)
@@ -410,6 +441,9 @@ def main() -> int:
         "confusion_matrix": conf_mat,
         "unseen_probes_passed": f"{probe_correct}/{len(UNSEEN_PROBES)}",
         "unseen_probes": probe_details,
+        "typo_probes_passed": f"{typo_correct}/{len(TYPO_PROBES)}",
+        "typo_probe_accuracy": round(typo_correct / len(TYPO_PROBES), 4),
+        "typo_probes": typo_details,
     }
     (output_dir / "eval_report.json").write_text(json.dumps(eval_report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -424,6 +458,10 @@ def main() -> int:
         print(f"  - {lbl:<18}: P={stats['precision']:.3f} R={stats['recall']:.3f} F1={stats['f1-score']:.3f} (n={int(stats['support'])})")
     print(f"\nUnseen Probes      : {probe_correct}/{len(UNSEEN_PROBES)} passed")
     for p in probe_details:
+        flag = "PASS" if p["pass"] else "FAIL"
+        print(f"  [{flag}] exp={p['expected']:<16} pred={p['predicted']:<16} p1={p['p1']:.3f} margin={p['margin']:.3f} | {p['text']}")
+    print(f"\nTypo Probes        : {typo_correct}/{len(TYPO_PROBES)} passed")
+    for p in typo_details:
         flag = "PASS" if p["pass"] else "FAIL"
         print(f"  [{flag}] exp={p['expected']:<16} pred={p['predicted']:<16} p1={p['p1']:.3f} margin={p['margin']:.3f} | {p['text']}")
 
