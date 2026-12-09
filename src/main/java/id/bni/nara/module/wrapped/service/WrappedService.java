@@ -2,53 +2,60 @@ package id.bni.nara.module.wrapped.service;
 
 import id.bni.nara.common.constants.ErrorCodeEnum;
 import id.bni.nara.common.exception.error.BusinessException;
-import id.bni.nara.common.util.CategoryMetaCatalog;
 import id.bni.nara.common.util.CryptoHashUtil;
 import id.bni.nara.common.util.WibTimeUtil;
-import id.bni.nara.module.gamification.model.dto.response.BadgeItemDto;
 import id.bni.nara.module.gamification.model.dto.response.RewardsWalletDataDto;
-import id.bni.nara.module.gamification.model.dto.response.VoucherItemDto;
 import id.bni.nara.module.gamification.service.GamificationService;
 import id.bni.nara.module.privacy.service.PrivacyService;
+import id.bni.nara.module.wrapped.mapper.WrappedMapper;
+import id.bni.nara.module.wrapped.model.Tally;
+import id.bni.nara.module.wrapped.model.constants.PeakHourBucketEnum;
 import id.bni.nara.module.wrapped.model.dto.response.PeakHourPatternDto;
-import id.bni.nara.module.wrapped.model.dto.response.RpgSummaryDto;
 import id.bni.nara.module.wrapped.model.dto.response.TopCategoryDto;
 import id.bni.nara.module.wrapped.model.dto.response.TopMerchantDto;
 import id.bni.nara.module.wrapped.model.dto.response.TopPartnerDto;
 import id.bni.nara.module.wrapped.model.dto.response.WondrWrappedDataDto;
-import org.springframework.jdbc.core.JdbcTemplate;
+import id.bni.nara.module.wrapped.repository.WrappedSnapshotRepository;
+import id.bni.nara.module.wrapped.repository.WrappedTransactionRepository;
+import id.bni.nara.module.wrapped.repository.WrappedTransactionRepository.TransactionRow;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.OffsetDateTime;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
+@Slf4j
 @Service
+@RequiredArgsConstructor
 public class WrappedService {
 
-    private final JdbcTemplate jdbcTemplate;
+    private static final String DEBIT = "DEBIT";
+    private static final String FEE_CATEGORY = "FEE";
+    private static final String OUTGOING_TRANSFER_CATEGORY = "OUTGOING_TRANSFER";
+
+    /** Most visits first, then highest total. */
+    private static final Comparator<Map.Entry<String, Tally>> BY_COUNT_THEN_SUM =
+            Comparator.<Map.Entry<String, Tally>>comparingInt(e -> e.getValue().getCount())
+                    .thenComparingLong(e -> e.getValue().getSum());
+
+    private final WrappedTransactionRepository transactionRepository;
+    private final WrappedSnapshotRepository snapshotRepository;
+    private final WrappedMapper wrappedMapper;
     private final PrivacyService privacyService;
     private final GamificationService gamificationService;
     private final ObjectMapper objectMapper;
 
-    public WrappedService(
-            JdbcTemplate jdbcTemplate,
-            PrivacyService privacyService,
-            GamificationService gamificationService,
-            ObjectMapper objectMapper
-    ) {
-        this.jdbcTemplate = jdbcTemplate;
-        this.privacyService = privacyService;
-        this.gamificationService = gamificationService;
-        this.objectMapper = objectMapper;
-    }
-
+    /** Closed (past) months are served from WRAPPED_MONTHLY_SNAPSHOTS; the current month is always recomputed. */
     @Transactional
     public WondrWrappedDataDto getWrapped(String userId, String periodParam) {
         if (!privacyService.isWrappedAllowed(userId)) {
@@ -61,164 +68,77 @@ public class WrappedService {
         boolean isClosedPastMonth = period.compareTo(currentPeriod) < 0;
 
         if (isClosedPastMonth) {
-            List<String> cached = jdbcTemplate.queryForList(
-                    "SELECT payload_json FROM WRAPPED_MONTHLY_SNAPSHOTS WHERE user_id = ? AND period_ym = ?",
-                    String.class, userId, period
-            );
-            if (!cached.isEmpty()) {
-                try {
-                    return objectMapper.readValue(cached.getFirst(), WondrWrappedDataDto.class);
-                } catch (Exception ignored) {
-                    // recompute if stale json format
-                }
+            Optional<WondrWrappedDataDto> cached = readSnapshot(userId, period);
+            if (cached.isPresent()) {
+                return cached.get();
             }
         }
 
-        WondrWrappedDataDto computed = computeDeterministically(userId, period);
+        WondrWrappedDataDto computed = compute(userId, period);
         if (isClosedPastMonth) {
-            try {
-                String json = objectMapper.writeValueAsString(computed);
-                jdbcTemplate.update(
-                        """
-                        MERGE INTO WRAPPED_MONTHLY_SNAPSHOTS t
-                        USING (SELECT ? AS user_id, ? AS period_ym FROM DUAL) s
-                        ON (t.user_id = s.user_id AND t.period_ym = s.period_ym)
-                        WHEN NOT MATCHED THEN
-                            INSERT (id, user_id, period_ym, payload_json)
-                            VALUES (?, ?, ?, ?)
-                        """,
-                        userId, period, "wrp_" + CryptoHashUtil.newUuid().substring(0, 8), userId, period, json
-                );
-            } catch (Exception ignored) {
-                // ignore cache write issues
-            }
+            writeSnapshot(userId, period, computed);
         }
         return computed;
     }
 
-    private WondrWrappedDataDto computeDeterministically(String userId, String period) {
-        List<Map<String, Object>> txs = jdbcTemplate.queryForList(
-                """
-                SELECT entry_type, category_code, merchant_name, amount, created_at, counterparty_name, counterparty_bank, transfer_id
-                FROM v_all_transactions
-                WHERE user_id = ? AND period_ym = ?
-                ORDER BY created_at DESC
-                """,
-                userId, period
-        );
+    private WondrWrappedDataDto compute(String userId, String period) {
+        List<TransactionRow> txs = transactionRepository.findByPeriod(userId, period);
 
         Set<String> activeDays = new HashSet<>();
+        Map<PeakHourBucketEnum, Integer> hourBuckets = new EnumMap<>(PeakHourBucketEnum.class);
+        Map<String, Tally> categories = new HashMap<>();
+        Map<String, Tally> merchants = new HashMap<>();
+        Map<String, Tally> partners = new HashMap<>();
         long totalExpense = 0L;
-        Map<String, long[]> catAgg = new HashMap<>(); // [sum, count]
-        Map<String, Object[]> merchantAgg = new HashMap<>(); // [sum, count, catCode]
-        Map<String, int[]> hourBuckets = new HashMap<>();
-        Map<String, Object[]> partnerAgg = new HashMap<>(); // [sum, count, bank]
 
-        for (Map<String, Object> tx : txs) {
-            OffsetDateTime dt = toWibOffset(tx.get("CREATED_AT"));
-            OffsetDateTime wibDt = dt.atZoneSameInstant(WibTimeUtil.WIB_ZONE).toOffsetDateTime();
+        for (TransactionRow tx : txs) {
+            OffsetDateTime wibDt = toWib(tx.createdAt());
             activeDays.add(wibDt.toLocalDate().toString());
+            hourBuckets.merge(PeakHourBucketEnum.fromHour(wibDt.getHour()), 1, Integer::sum);
 
-            int hour = wibDt.getHour();
-            String bucket = hour >= 6 && hour < 12 ? "MORNING"
-                    : (hour >= 12 && hour < 15 ? "NOON"
-                    : (hour >= 15 && hour < 18 ? "AFTERNOON" : "NIGHT"));
-            hourBuckets.computeIfAbsent(bucket, k -> new int[]{0})[0]++;
+            if (!DEBIT.equals(tx.entryType())) {
+                continue;
+            }
+            String category = String.valueOf(tx.categoryCode());
+            String merchant = tx.merchantName();
+            totalExpense += tx.amount();
+            categories.computeIfAbsent(category, k -> new Tally(null)).add(tx.amount());
 
-            String entryType = String.valueOf(tx.get("ENTRY_TYPE"));
-            long amt = ((Number) tx.get("AMOUNT")).longValue();
-            if ("DEBIT".equals(entryType)) {
-                String cat = String.valueOf(tx.get("CATEGORY_CODE"));
-                totalExpense += amt;
-                long[] ca = catAgg.computeIfAbsent(cat, k -> new long[]{0L, 0L});
-                ca[0] += amt;
-                ca[1] += 1;
-
-                String merchant = tx.get("MERCHANT_name") != null ? String.valueOf(tx.get("MERCHANT_name"))
-                        : (tx.get("MERCHANT_NAME") != null ? String.valueOf(tx.get("MERCHANT_NAME")) : null);
-                if (merchant != null && !merchant.isBlank() && !"FEE".equals(cat)) {
-                    Object[] ma = merchantAgg.computeIfAbsent(merchant, k -> new Object[]{0L, 0, cat});
-                    ma[0] = ((Long) ma[0]) + amt;
-                    ma[1] = ((Integer) ma[1]) + 1;
-                }
-
-                if ("OUTGOING_TRANSFER".equals(cat) && merchant != null) {
-                    String partnerName = tx.get("COUNTERPARTY_NAME") != null
-                            ? String.valueOf(tx.get("COUNTERPARTY_NAME")) : merchant;
-                    String partnerBank = tx.get("COUNTERPARTY_BANK") != null
-                            ? String.valueOf(tx.get("COUNTERPARTY_BANK")) : "BNI";
-                    Object[] pa = partnerAgg.computeIfAbsent(partnerName, k -> new Object[]{0L, 0, partnerBank});
-                    pa[0] = ((Long) pa[0]) + amt;
-                    pa[1] = ((Integer) pa[1]) + 1;
-                }
+            if (merchant != null && !merchant.isBlank() && !FEE_CATEGORY.equals(category)) {
+                merchants.computeIfAbsent(merchant, k -> new Tally(category)).add(tx.amount());
+            }
+            if (OUTGOING_TRANSFER_CATEGORY.equals(category) && merchant != null) {
+                String partnerName = tx.counterpartyName() != null ? tx.counterpartyName() : merchant;
+                String partnerBank = tx.counterpartyBank() != null ? tx.counterpartyBank() : WrappedMapper.DEFAULT_PARTNER_BANK;
+                partners.computeIfAbsent(partnerName, k -> new Tally(partnerBank)).add(tx.amount());
             }
         }
 
-        final long finalTotalExpense = totalExpense;
-        TopCategoryDto topCategory = catAgg.entrySet().stream()
-                .max(Comparator.comparingLong(e -> e.getValue()[0]))
-                .map(e -> {
-                    var meta = CategoryMetaCatalog.get(e.getKey());
-                    long amt = e.getValue()[0];
-                    int cnt = (int) e.getValue()[1];
-                    double share = finalTotalExpense > 0 ? Math.round((amt * 1000.0) / finalTotalExpense) / 10.0 : 0.0;
-                    return new TopCategoryDto(meta.code(), meta.name(), share, amt, cnt);
-                })
-                .orElse(new TopCategoryDto("NONE", "Belum ada transaksi", 0.0, 0L, 0));
+        final long expense = totalExpense;
+        TopCategoryDto topCategory = categories.entrySet().stream()
+                .max(Comparator.comparingLong(e -> e.getValue().getSum()))
+                .map(e -> wrappedMapper.toTopCategoryDto(e.getKey(), e.getValue(), expense))
+                .orElseGet(wrappedMapper::emptyTopCategory);
 
-        TopMerchantDto topMerchant = merchantAgg.entrySet().stream()
-                .max(Comparator.<Map.Entry<String, Object[]>>comparingInt(e -> (Integer) e.getValue()[1])
-                        .thenComparingLong(e -> (Long) e.getValue()[0]))
-                .map(e -> {
-                    String favCat = CategoryMetaCatalog.get(String.valueOf(e.getValue()[2])).name();
-                    return new TopMerchantDto(
-                            e.getKey(), (Integer) e.getValue()[1], (Long) e.getValue()[0], favCat
-                    );
-                })
-                .orElse(new TopMerchantDto("Belum ada merchant favorit", 0, 0L, "-"));
+        TopMerchantDto topMerchant = merchants.entrySet().stream()
+                .max(BY_COUNT_THEN_SUM)
+                .map(e -> wrappedMapper.toTopMerchantDto(e.getKey(), e.getValue()))
+                .orElseGet(wrappedMapper::emptyTopMerchant);
 
-        String peakBucket = hourBuckets.entrySet().stream()
-                .max(Comparator.comparingInt(e -> e.getValue()[0]))
+        TopPartnerDto topPartner = partners.entrySet().stream()
+                .max(BY_COUNT_THEN_SUM)
+                .map(e -> wrappedMapper.toTopPartnerDto(e.getKey(), e.getValue()))
+                .orElseGet(wrappedMapper::emptyTopPartner);
+
+        PeakHourBucketEnum peakBucket = hourBuckets.entrySet().stream()
+                .max(Map.Entry.comparingByValue())
                 .map(Map.Entry::getKey)
-                .orElse("NOON");
-        int peakCount = hourBuckets.getOrDefault(peakBucket, new int[]{0})[0];
+                .orElse(PeakHourBucketEnum.DEFAULT);
+        int peakCount = hourBuckets.getOrDefault(peakBucket, 0);
         int peakShare = txs.isEmpty() ? 0 : (int) Math.round((peakCount * 100.0) / txs.size());
-        PeakHourPatternDto peakPattern = switch (peakBucket) {
-            case "MORNING" -> new PeakHourPatternDto("Pagi (06:00–11:59 WIB)", peakShare,
-                    "Pagi Produktif!", "Kamu paling aktif bertransaksi di pagi hari sebelum sibuk.");
-            case "AFTERNOON" -> new PeakHourPatternDto("Sore (15:00–17:59 WIB)", peakShare,
-                    "Sore Penuh Aksi!", "Jam pulang kerja jadi waktu andalan transaksimu.");
-            case "NIGHT" -> new PeakHourPatternDto("Malam (18:00–23:59 WIB)", peakShare,
-                    "Malam Santai & Terencana!", "Sebagian besar transfer dan jajanmu terjadi di malam hari.");
-            default -> new PeakHourPatternDto("Siang (12:00–14:59 WIB)", peakShare,
-                    "Siangmu Penuh Gerak!", "Jam makan siang jadi waktu andalanmu bertransaksi dengan cepat.");
-        };
-
-        TopPartnerDto topPartner = partnerAgg.entrySet().stream()
-                .max(Comparator.<Map.Entry<String, Object[]>>comparingInt(e -> (Integer) e.getValue()[1])
-                        .thenComparingLong(e -> (Long) e.getValue()[0]))
-                .map(e -> new TopPartnerDto(
-                        e.getKey(), String.valueOf(e.getValue()[2]), (Integer) e.getValue()[1], (Long) e.getValue()[0]
-                ))
-                .orElse(new TopPartnerDto("Belum ada partner transfer", "BNI", 0, 0L));
+        PeakHourPatternDto peakPattern = wrappedMapper.toPeakHourPatternDto(peakBucket, peakShare);
 
         RewardsWalletDataDto rewards = gamificationService.getRewardsWallet(userId);
-        int unlockedBadges = (int) rewards.badges().stream().filter(BadgeItemDto::unlocked).count();
-        long voucherSaved = rewards.vouchers().stream().mapToLong(VoucherItemDto::discountAmount).sum();
-
-        RpgSummaryDto rpgSummary = new RpgSummaryDto(
-                rewards.profile().level(),
-                rewards.profile().xp(),
-                rewards.profile().financialClass().title(),
-                rewards.profile().financialClass().description(),
-                unlockedBadges,
-                rewards.badges().size(),
-                rewards.profile().pinnedBadgeIds().size(),
-                voucherSaved
-        );
-
-        String tagline = rewards.profile().financialClass().title()
-                + " · Kebiasaan sehatmu makin konsisten bulan ini!";
 
         return new WondrWrappedDataDto(
                 period,
@@ -229,14 +149,40 @@ public class WrappedService {
                 topMerchant,
                 peakPattern,
                 topPartner,
-                rpgSummary,
-                tagline
+                wrappedMapper.toRpgSummaryDto(rewards),
+                wrappedMapper.toPersonalityTagline(rewards)
         );
     }
 
-    private OffsetDateTime toWibOffset(Object val) {
-        if (val instanceof OffsetDateTime odt) return odt;
-        if (val instanceof java.sql.Timestamp ts) return WibTimeUtil.toWib(ts.toInstant());
-        return WibTimeUtil.nowWib();
+    /** Empty when there is no snapshot or its JSON no longer matches the DTO (then it is recomputed). */
+    private Optional<WondrWrappedDataDto> readSnapshot(String userId, String period) {
+        return snapshotRepository.findByUserIdAndPeriodYm(userId, period).flatMap(snapshot -> {
+            try {
+                return Optional.of(objectMapper.readValue(snapshot.getPayloadJson(), WondrWrappedDataDto.class));
+            } catch (Exception e) {
+                log.warn("Stale wrapped snapshot for user={} period={}, recomputing: {}", userId, period, e.getMessage());
+                return Optional.empty();
+            }
+        });
+    }
+
+    /** Best effort: a failed cache write must not fail the request. */
+    private void writeSnapshot(String userId, String period, WondrWrappedDataDto data) {
+        try {
+            snapshotRepository.insertIfAbsent(
+                    "wrp_" + CryptoHashUtil.newUuid().substring(0, 8),
+                    userId,
+                    period,
+                    objectMapper.writeValueAsString(data)
+            );
+        } catch (Exception e) {
+            log.warn("Failed to cache wrapped snapshot for user={} period={}: {}", userId, period, e.getMessage());
+        }
+    }
+
+    private static OffsetDateTime toWib(OffsetDateTime value) {
+        return value != null
+                ? value.atZoneSameInstant(WibTimeUtil.WIB_ZONE).toOffsetDateTime()
+                : WibTimeUtil.nowWib();
     }
 }
