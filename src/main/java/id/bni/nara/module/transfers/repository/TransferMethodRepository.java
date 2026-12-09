@@ -11,4 +11,5 @@ public interface TransferMethodRepository extends JpaRepository<TransferMethod, 
     List<TransferMethod> findByIsActiveOrderByFeeAmountAsc(Integer isActive);
 
     Optional<TransferMethod> findByMethodCodeAndIsActive(String methodCode, Integer isActive);
+    List<TransferMethod> findAllByOrderByFeeAmountAscMethodCodeAsc();
 }

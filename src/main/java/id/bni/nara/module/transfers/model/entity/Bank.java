@@ -12,6 +12,9 @@ import lombok.Setter;
 
 import java.time.OffsetDateTime;
 
+/**
+ * Destination bank master. Used by the Web Admin for CRUD; TransfersService keeps reading BANKS via JdbcTemplate.
+ */
 @Entity
 @Table(name = "BANKS")
 @Getter
@@ -53,6 +56,9 @@ public class Bank {
     @Builder.Default
     @Column(name = "is_active", nullable = false)
     private Integer isActive = 1;
+
+    @Column(name = "created_at", nullable = false)
+    private OffsetDateTime createdAt;
 
     @Column(name = "updated_at", nullable = false)
     private OffsetDateTime updatedAt;

@@ -14,6 +14,7 @@ import lombok.Setter;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 
+/** Transfer method (fee & limits). Used by the Web Admin; TransfersService keeps its JdbcTemplate reads. */
 @Entity
 @Table(name = "TRANSFER_METHODS")
 @Getter
