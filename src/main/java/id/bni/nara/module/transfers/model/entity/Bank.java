@@ -12,9 +12,7 @@ import lombok.Setter;
 
 import java.time.OffsetDateTime;
 
-/**
- * Destination bank master. Used by the Web Admin for CRUD; TransfersService keeps reading BANKS via JdbcTemplate.
- */
+/** Destination bank master used by transfers and Web Admin CRUD. */
 @Entity
 @Table(name = "BANKS")
 @Getter
