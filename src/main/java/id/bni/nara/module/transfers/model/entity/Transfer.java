@@ -1,7 +1,7 @@
 package id.bni.nara.module.transfers.model.entity;
 
 import id.bni.nara.common.constants.CurrencyCodeEnum;
-import id.bni.nara.module.transfers.model.constants.LedgerCategoryCodeEnum;
+import id.bni.nara.module.transactions.model.constants.LedgerCategoryCodeEnum;
 import id.bni.nara.module.transfers.model.constants.TransferPurposeEnum;
 import id.bni.nara.module.transfers.model.constants.TransferStatusEnum;
 import jakarta.persistence.*;

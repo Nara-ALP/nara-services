@@ -22,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.OffsetDateTime;
+import java.time.YearMonth;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -58,6 +59,7 @@ public class WrappedService {
 
         String currentPeriod = WibTimeUtil.currentPeriodYm();
         String period = (periodParam == null || periodParam.isBlank()) ? currentPeriod : periodParam.trim();
+        YearMonth.parse(period);
         boolean isClosedPastMonth = period.compareTo(currentPeriod) < 0;
 
         if (isClosedPastMonth) {

@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
 import java.time.OffsetDateTime;
+import java.time.YearMonth;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -51,6 +52,7 @@ public class InsightsService {
     @Transactional(readOnly = true)
     public FinancialRecapDataDto getFinancialRecap(String userId, String period, String accountIdsParam, String typeParam) {
         String resolvedPeriod = (period == null || period.isBlank()) ? WibTimeUtil.currentPeriodYm() : period.trim();
+        YearMonth.parse(resolvedPeriod);
         String activeType = "INCOME".equalsIgnoreCase(typeParam) ? "INCOME" : "EXPENSE";
         List<String> accountIds = parseAccountIds(accountIdsParam);
 
@@ -132,6 +134,7 @@ public class InsightsService {
             String userId, String categoryCode, String period, String accountIdsParam, String typeParam
     ) {
         String resolvedPeriod = (period == null || period.isBlank()) ? WibTimeUtil.currentPeriodYm() : period.trim();
+        YearMonth.parse(resolvedPeriod);
         String entryType = "INCOME".equalsIgnoreCase(typeParam) ? "CREDIT" : "DEBIT";
         String normalizedCode = categoryCode.trim().toUpperCase();
         List<String> accountIds = parseAccountIds(accountIdsParam);
