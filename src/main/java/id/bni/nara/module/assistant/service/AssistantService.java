@@ -48,7 +48,7 @@ import id.bni.nara.module.gamification.model.dto.response.QuestItemDto;
 import id.bni.nara.module.gamification.service.GamificationService;
 import id.bni.nara.module.gamification.service.QuestSyncService;
 import id.bni.nara.module.insights.model.dto.response.CategoryTransactionItemDto;
-import id.bni.nara.module.insights.service.InsightsService;
+import id.bni.nara.module.insights.model.constants.TransactionMethodLabelEnum;
 import id.bni.nara.module.privacy.service.PrivacyService;
 import id.bni.nara.module.transfers.model.dto.response.ReceiptRecipientDto;
 import id.bni.nara.module.transfers.model.dto.response.ReceiptSourceAccountDto;
@@ -548,7 +548,7 @@ public class AssistantService {
                             meta.name(),
                             rs.getString("description") != null ? rs.getString("description") : "Transaksi",
                             rs.getString("merchant_name") != null ? rs.getString("merchant_name") : "-",
-                            InsightsService.mapMethodLabel(rs.getString("method_code")),
+                            TransactionMethodLabelEnum.labelOf(rs.getString("method_code")),
                             rs.getString("status"),
                             rs.getBigDecimal("amount").longValue()
                     );

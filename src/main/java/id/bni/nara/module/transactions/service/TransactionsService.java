@@ -2,7 +2,7 @@ package id.bni.nara.module.transactions.service;
 
 import id.bni.nara.common.util.WibTimeUtil;
 import id.bni.nara.module.accounts.repository.AccountRepository;
-import id.bni.nara.module.insights.service.InsightsService;
+import id.bni.nara.module.insights.model.constants.TransactionMethodLabelEnum;
 import id.bni.nara.module.transactions.model.dto.response.FundingSourceItemDto;
 import id.bni.nara.module.transactions.model.dto.response.TransactionHistoryDataDto;
 import id.bni.nara.module.transactions.model.dto.response.TransactionHistoryItemDto;
@@ -121,7 +121,7 @@ public class TransactionsService {
                 (rs, rowNum) -> {
                     OffsetDateTime createdAt = rs.getObject("created_at", OffsetDateTime.class);
                     String status = rs.getString("status");
-                    String methodLabel = InsightsService.mapMethodLabel(rs.getString("method_code"));
+                    String methodLabel = TransactionMethodLabelEnum.labelOf(rs.getString("method_code"));
                     return new TransactionHistoryItemDto(
                             "tx_" + rs.getLong("ledger_entry_id"),
                             rs.getString("account_id"),
