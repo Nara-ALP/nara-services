@@ -81,8 +81,16 @@ Cukup ubah environment variable di `.env`:
 `model.quant.onnx` (~120 MB) **tidak** ada di git: ukurannya melebihi batas 100 MB per file GitHub. File ini dibagikan sebagai GitHub Release asset, dan checksum-nya di-commit di `models/nara-intent-onnx/model.sha256`.
 
 ```bash
-scripts/fetch-model.sh          # unduh + verifikasi sha256 ke models/nara-intent-onnx/
+scripts/fetch-model.sh          # macOS / Linux: unduh + verifikasi sha256 ke models/nara-intent-onnx/
 ```
+
+Di Windows (PowerShell biasa, tanpa Git Bash), jalankan dari root repo:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\fetch-model.ps1
+```
+
+Kedua script memakai `gh` bila sudah login (`gh auth login`, wajib untuk repo private). Kalau `gh` tidak tersedia, script mengunduh langsung dari URL Release.
 
 Kalau file model tidak ada, log startup menampilkan `ONNX NLU model files not found ... OnnxLocalNluProvider disabled`. Dalam kondisi itu, pesan yang tidak tertangkap regex Tier-0 (termasuk yang mengandung typo) hanya dibalas bantuan umum. Saat menjalankan image Docker, mount foldernya:
 
