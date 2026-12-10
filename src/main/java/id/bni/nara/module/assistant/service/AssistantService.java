@@ -41,6 +41,7 @@ import id.bni.nara.module.assistant.model.dto.response.AssistantVoiceResponse;
 import id.bni.nara.module.assistant.model.dto.response.AssistantVoiceTranscribeResponse;
 import id.bni.nara.module.assistant.model.dto.response.PendingTargetDto;
 import id.bni.nara.module.assistant.model.dto.response.SpendingAnomalyItemDto;
+import id.bni.nara.module.assistant.parser.ConversationEdgeCases;
 import id.bni.nara.module.assistant.parser.RecipientSlotResolver;
 import id.bni.nara.module.assistant.parser.Tier0IndonesianParser;
 import id.bni.nara.module.assistant.parser.Tier0IndonesianParser.ParsedAction;
@@ -94,6 +95,7 @@ public class AssistantService {
     private final ObjectMapper objectMapper;
     private final FeeProperties feeProperties;
     private final TransferFollowUpService transferFollowUpService;
+    private final ConversationEdgeCases conversationEdgeCases;
 
     public AssistantService(
             JdbcTemplate jdbcTemplate,
@@ -110,7 +112,8 @@ public class AssistantService {
             PrivacyService privacyService,
             ObjectMapper objectMapper,
             FeeProperties feeProperties,
-            TransferFollowUpService transferFollowUpService
+            TransferFollowUpService transferFollowUpService,
+            ConversationEdgeCases conversationEdgeCases
     ) {
         this.jdbcTemplate = jdbcTemplate;
         this.accountRepository = accountRepository;
@@ -127,6 +130,7 @@ public class AssistantService {
         this.objectMapper = objectMapper;
         this.feeProperties = feeProperties;
         this.transferFollowUpService = transferFollowUpService;
+        this.conversationEdgeCases = conversationEdgeCases;
     }
 
     @Transactional
@@ -151,10 +155,18 @@ public class AssistantService {
         boolean confirmationHandled = false;
 
         // Guardrail Layer 1: block gibberish & prompt-injection/override before Tier-0 regex or ONNX runs
-        if (PromptGuardrail.checkPreFilterRejection(message).isPresent()) {
+        boolean guardrailRejected = PromptGuardrail.checkPreFilterRejection(message).isPresent();
+        // Edge cases (cancel, complaint, scheduling, several amounts, small talk) are answered before Tier-0
+        // and the model, which would read most of them as a new transfer (docs/NLU_ASSISTANT.md, "Edge case").
+        EdgeReply edge = guardrailRejected ? null : edgeCaseReply(userId, req, message);
+        if (guardrailRejected) {
             routingTier = "TIER_1_SLM";
             modelVersion = "guardrail-pre-v1";
             outOfScopeDetected = true;
+        } else if (edge != null) {
+            modelVersion = "tier0-edge-v1";
+            resolvedAction = edge.action();
+            confirmationResponse = edge.response();
         } else {
             Tier0Result t0 = tier0Parser.parse(message);
             resolvedAction = t0.action();
@@ -166,7 +178,9 @@ public class AssistantService {
 
             // Model-assisted routing: when Tier-0 matched, ask the local model whether it agrees. In SHADOW mode
             // only the disagreement is logged; in ENFORCE mode NluRoutingPolicy decides (docs/NLU_ASSISTANT.md).
-            if (resolvedAction != ParsedAction.UNKNOWN) {
+            // One word ("transfer", "mutasi") gives the model too little context to overrule Tier-0.
+            boolean singleWord = message.split("\\s+").length < 2;
+            if (resolvedAction != ParsedAction.UNKNOWN && !singleWord) {
                 Optional<OnnxLocalNluProvider.Analysis> analysis = aiProviderRouter.onnxAnalysisForRouting(message);
                 if (analysis.isPresent()) {
                     NluRoutingPolicy.Decision decision = NluRoutingPolicy.decide(t0, analysis.get().detail());
@@ -278,10 +292,25 @@ public class AssistantService {
                         transferFollowUpService.findActiveDraft(userId, req.sessionId());
                 if (active.isPresent()) {
                     TransferFollowUpService.FollowUpSlots slots = transferFollowUpService.extractSlots(userId, message);
+                    // "tambah 50rb lagi", "kurangi 20rb", "setengahnya": relative to the draft, not a new amount.
+                    Optional<TransferFollowUpService.RelativeAmount> relative =
+                            transferFollowUpService.relativeAmount(message, active.get().amount());
+                    boolean relativeRevision = relative.isPresent();
+                    if (relative.isPresent() && !relative.get().valid()) {
+                        confirmationHandled = true;
+                        resolvedAction = ParsedAction.TRANSFER;
+                        modelVersion = "tier0-context-v1";
+                        confirmationResponse = new AssistantChatResponse(null, "CLARIFICATION",
+                                "Hasilnya jadi nol atau minus (" + relative.get().note() + "). Mau diubah jadi berapa nominalnya?",
+                                null);
+                        slots = new TransferFollowUpService.FollowUpSlots(null, null, null);
+                    } else if (relative.isPresent()) {
+                        slots = slots.withRelativeAmount(relative.get());
+                    }
                     // An amount inside other words is weak evidence: "kenapa saldo 500k ku hilang" is an anomaly
                     // question, not a revision. When Tier-0 is unsure, let the NLU model veto a confident other intent.
                     // Bare "300k aja" is skipped: the model sees too little context and may guess TOPUP.
-                    if (!slots.isEmpty() && resolvedAction == ParsedAction.UNKNOWN
+                    if (!slots.isEmpty() && resolvedAction == ParsedAction.UNKNOWN && !relativeRevision
                             && !transferFollowUpService.isBareAmountRevision(message)) {
                         activeProvider = aiProviderRouter.activeLlmProvider();
                         nluOpt = activeProvider.extractIntent(message);
@@ -305,7 +334,8 @@ public class AssistantService {
             }
 
             // Tier-1 Local ONNX BERT (default) or Tier-2 Cloud LLM fallback when Tier-0 returns UNKNOWN
-            if (!outOfScopeDetected && resolvedAction == ParsedAction.UNKNOWN) {
+            // A lone word Tier-0 does not know ("oke", "andi", "100rb") gets the help reply, not a model guess.
+            if (!outOfScopeDetected && !confirmationHandled && resolvedAction == ParsedAction.UNKNOWN && !singleWord) {
                 if (nluOpt == null) {
                     activeProvider = aiProviderRouter.activeLlmProvider();
                     nluOpt = activeProvider.extractIntent(message);
@@ -403,6 +433,66 @@ public class AssistantService {
         }
 
         return response;
+    }
+
+    private record EdgeReply(ParsedAction action, AssistantChatResponse response) {
+    }
+
+    /** Reply for {@link ConversationEdgeCases} messages, or null to route the message normally. */
+    private EdgeReply edgeCaseReply(String userId, AssistantChatRequest req, String message) {
+        if (req.selectedOptionId() != null && !req.selectedOptionId().isBlank()) {
+            return null;
+        }
+        ConversationEdgeCases.Kind kind = conversationEdgeCases.classify(message);
+        return switch (kind) {
+            case NONE -> null;
+            case CANCEL -> {
+                Optional<TransferFollowUpService.ActiveDraft> active =
+                        transferFollowUpService.findActiveDraft(userId, req.sessionId());
+                int cancelled = transferFollowUpService.cancelSessionDrafts(userId, req.sessionId());
+                String reply;
+                if (active.isPresent()) {
+                    TransferFollowUpService.ActiveDraft d = active.get();
+                    reply = "Oke, draf transfer ke " + d.holderName()
+                            + (d.amount() != null ? " sebesar " + IdrFormatter.formatIdr(d.amount()) : "")
+                            + " sudah dibatalkan. Tidak ada uang yang terkirim.";
+                } else if (cancelled > 0) {
+                    reply = "Oke, draf yang tadi sudah dibatalkan. Tidak ada uang yang terkirim.";
+                } else {
+                    reply = "Oke, tidak jadi. Saat ini tidak ada draf transfer yang aktif. Transfer yang sudah terkirim "
+                            + "tidak bisa dibatalkan lewat chat; cek statusnya di Riwayat Transaksi ya.";
+                }
+                yield new EdgeReply(ParsedAction.TRANSFER, new AssistantChatResponse(null, "GENERAL_HELP", reply, null));
+            }
+            case COMPLAINT -> new EdgeReply(ParsedAction.UNKNOWN, new AssistantChatResponse(null, "GENERAL_HELP",
+                    "Maaf ya, sepertinya ada kendala dengan transaksi sebelumnya. Aku tidak membuat transfer baru dari pesan ini. "
+                            + "Cek statusnya di Riwayat Transaksi, atau tanya \"riwayat transfer hari ini\". Kalau statusnya berhasil "
+                            + "tapi dana belum diterima, hubungi layanan pelanggan BNI dengan bukti transaksinya.", null));
+            case FUTURE_SCHEDULE -> new EdgeReply(ParsedAction.RECURRING, new AssistantChatResponse(null, "GENERAL_HELP",
+                    "Transfer terjadwal (besok, tanggal tertentu, atau jam tertentu) belum tersedia di NARA, jadi aku belum menyiapkan draf. "
+                            + "Kalau mau kirim sekarang, ketik perintahnya tanpa waktu, misalnya \"Transfer ke Andi 100rb\" "
+                            + "(tetap wajib Konfirmasi + PIN).", null));
+            case MULTI_AMOUNT -> new EdgeReply(tier0Parser.detectAction(tier0Parser.normalizeTypos(message)),
+                    new AssistantChatResponse(null, "CLARIFICATION",
+                            "Ada lebih dari satu nominal di pesanmu. Biar tidak salah kirim, aku proses satu per satu ya. "
+                                    + "Kirim perintah pertama dulu, misalnya \"Transfer ke Andi 50rb\".", null));
+            case GREETING -> new EdgeReply(ParsedAction.UNKNOWN, new AssistantChatResponse(null, "GENERAL_HELP",
+                    "Halo! Aku NARA. Aku bisa bantu siapkan draf transfer (mis. \"Transfer ke Siti 200rb\"), isi GoPay/OVO, "
+                            + "cek mutasi pengeluaran, atau cek Quest harianmu.", null));
+            case ACKNOWLEDGEMENT -> {
+                // "iya"/"ok" may answer a pending "maksudnya Rina?" question: let the confirmation flow handle it.
+                if (transferFollowUpService.findPendingSuggestion(userId, req.sessionId()).isPresent()) {
+                    yield null;
+                }
+                Optional<TransferFollowUpService.ActiveDraft> active =
+                        transferFollowUpService.findActiveDraft(userId, req.sessionId());
+                String reply = active.isPresent()
+                        ? "Siap! Draf transfer ke " + active.get().holderName() + " masih menunggu. Kalau sudah sesuai, "
+                                + "tekan Konfirmasi lalu masukkan PIN ya."
+                        : "Sama-sama! Kalau butuh lagi, aku bisa bantu transfer, isi e-wallet, cek mutasi, atau cek Quest.";
+                yield new EdgeReply(ParsedAction.UNKNOWN, new AssistantChatResponse(null, "GENERAL_HELP", reply, null));
+            }
+        };
     }
 
     private AssistantChatResponse handleTransferIntent(
@@ -506,7 +596,8 @@ public class AssistantService {
         String holder = String.valueOf(recipient.get("ACCOUNT_HOLDER_NAME"));
         List<String> changes = new ArrayList<>();
         if (amount != null && !Objects.equals(amount, draft.amount())) {
-            changes.add("nominal jadi " + IdrFormatter.formatIdr(amount));
+            changes.add("nominal jadi " + IdrFormatter.formatIdr(amount)
+                    + (slots.amountNote() != null ? " (" + slots.amountNote() + ")" : ""));
         }
         if (!String.valueOf(recipient.get("ID")).equals(draft.recipientId())) {
             changes.add("penerima jadi " + holder);

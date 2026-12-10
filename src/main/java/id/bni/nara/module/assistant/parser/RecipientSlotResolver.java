@@ -37,7 +37,7 @@ public class RecipientSlotResolver {
             "uang", "duit", "dana", "saldo", "nominal", "sebesar", "senilai", "rupiah", "rekening",
             "akun", "aku", "saya", "ku", "mu", "ini", "itu", "yang", "dari", "dan", "atau",
             "utang", "makan", "jajan", "belanja", "kos", "kosan", "patungan", "hadiah", "bensin",
-            "sejuta", "seratus", "setengah", "cepek", "gocap", "gopek", "seperempat",
+            "sejuta", "seratus", "setengah", "cepek", "gocap", "gopek", "seceng", "noceng", "goceng", "ceban", "goban", "seperempat",
             "satu", "dua", "tiga", "empat", "lima", "enam", "tujuh", "delapan", "sembilan", "sepuluh",
             "puluh", "ratus", "ribu", "juta", "belas", "sebelas", "seribu", "miliar", "milyar",
             "bni", "bca", "mandiri", "bri", "cimb", "permata", "bsi"

@@ -145,7 +145,10 @@ public class InsightsService {
     }
 
     private static String resolvePeriod(String period) {
-        return (period == null || period.isBlank()) ? WibTimeUtil.currentPeriodYm() : period.trim();
+        String resolved = (period == null || period.isBlank()) ? WibTimeUtil.currentPeriodYm() : period.trim();
+        // Reject malformed periods ("2026-99") before any query, same as WrappedService.
+        YearMonth.parse(resolved);
+        return resolved;
     }
 
     private static List<String> parseAccountIds(String accountIdsParam) {
