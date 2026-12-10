@@ -7,19 +7,17 @@ import id.bni.nara.module.privacy.model.dto.response.AssistantPrivacySettingsDto
 import id.bni.nara.module.privacy.service.PrivacyService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequestMapping("/api/v1/assistant/privacy")
 @Tag(name = "AI Privacy Vault (UU PDP)", description = "Kontrol izin pemrosesan data AI & jejak audit UU PDP No. 27/2022")
+@RequiredArgsConstructor
 public class PrivacyController {
 
     private final PrivacyService privacyService;
-
-    public PrivacyController(PrivacyService privacyService) {
-        this.privacyService = privacyService;
-    }
 
     @GetMapping
     @Operation(summary = "Ambil status persetujuan privasi AI dan riwayat audit")
