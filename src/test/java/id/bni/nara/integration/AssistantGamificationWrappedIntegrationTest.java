@@ -20,7 +20,8 @@ import java.util.UUID;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest
+// Consent gate is off by default; turn it on here so step 3 still covers the Privacy Vault block.
+@SpringBootTest(properties = "nara.privacy.wrapped-consent-gate=true")
 @AutoConfigureMockMvc
 class AssistantGamificationWrappedIntegrationTest {
 
