@@ -229,41 +229,123 @@ public class Tier0IndonesianParser {
      * "1,5 jt") or plain digits ("Rp 250.000"), checked in that order. Returns null when there is no
      * amount, or when the words name two different amounts (the caller then asks the user).
      */
+    /**
+     * The single rupiah amount in {@code text}, or null when there is none or several different ones
+     * ("transfer ke andi 50rb terus isi gopay 20rb"). A revision names the old value and the new one:
+     * "dari 200rb jadi 500rb", "gak jadi 200rb, 500rb aja" and "bukan 200rb tapi 300rb" all mean the
+     * newer amount. See {@link #hasConflictingAmounts(String)}.
+     */
     public Long parseIndonesianAmount(String text) {
-        String normalized = text.toLowerCase().trim();
+        AmountReading r = readAmounts(text);
+        return r.conflicting() ? null : r.amount();
+    }
 
-        List<IndonesianNumberParser.Span> spoken = IndonesianNumberParser.findAmountSpans(normalized);
-        if (!spoken.isEmpty()) {
-            long first = spoken.getFirst().value();
-            boolean ambiguous = spoken.stream().anyMatch(sp -> sp.value() != first);
-            return ambiguous ? null : first;
+    /** True when the message names two or more different amounts that no revision phrase reconciles. */
+    public boolean hasConflictingAmounts(String text) {
+        return readAmounts(text).conflicting();
+    }
+
+    private record AmountHit(int start, long value) {
+    }
+
+    private record AmountReading(Long amount, boolean conflicting) {
+    }
+
+    /**
+     * "dari", "bukan", "gak jadi", "batal" right before an amount mark it as the value being replaced;
+     * "sisa", "tinggal", "saldo" mark a balance mentioned as context ("saldo ovo cuma sisa seribu, isi 100rb").
+     */
+    private static final Pattern OLD_VALUE_MARKER = Pattern.compile(
+            "(?:\\bdari|\\bbukan|\\b(?:gak|ga|gk|nggak|ngga|enggak|engga|tidak|tak)\\s+jadi|\\bbatal(?:in|kan)?|\\bsemula|\\btadinya|\\bawalnya|\\bsisa|\\btinggal|\\bsaldo(?:ku|nya)?)"
+                    + "\\s*(?:rp\\.?\\s*)?$");
+    /** "jadi", "jadinya", "ganti", "tapi" right before an amount mark it as the new value. */
+    private static final Pattern NEW_VALUE_MARKER = Pattern.compile(
+            "\\b(?:jadi|jadinya|jdi|ganti|diganti|ubah|diubah|tapi|tp)\\s*(?:ke\\s+)?(?:rp\\.?\\s*)?$");
+    private static final Pattern NEGATED_JADI = Pattern.compile(
+            "\\b(?:gak|ga|gk|nggak|ngga|enggak|engga|tidak|tak)\\s+(?:jadi|jdi)\\s*(?:rp\\.?\\s*)?$");
+
+    private AmountReading readAmounts(String text) {
+        if (text == null || text.isBlank()) {
+            return new AmountReading(null, false);
         }
+        String normalized = text.toLowerCase();
+        List<AmountHit> hits = new java.util.ArrayList<>();
+        boolean[] taken = new boolean[normalized.length()];
 
         Matcher um = UNIT_AMOUNT.matcher(normalized);
-        if (um.find()) {
+        while (um.find()) {
             try {
                 double base = Double.parseDouble(um.group(1).replace(',', '.'));
-                if (base <= 0) return null;
                 String unit = um.group(2);
-                if ("jt".equals(unit) || "juta".equals(unit)) {
-                    return Math.round(base * 1_000_000.0);
+                long value = ("jt".equals(unit) || "juta".equals(unit))
+                        ? Math.round(base * 1_000_000.0) : Math.round(base * 1_000.0);
+                if (value > 0) {
+                    hits.add(new AmountHit(um.start(), value));
                 }
-                return Math.round(base * 1_000.0);
+                java.util.Arrays.fill(taken, um.start(), um.end(), true);
             } catch (NumberFormatException ignored) {
-                return null;
+                // not an amount
             }
+        }
+        for (IndonesianNumberParser.Span sp : IndonesianNumberParser.findAmountSpans(normalized)) {
+            if (sp.value() > 0 && !taken[sp.start()]) {
+                hits.add(new AmountHit(sp.start(), sp.value()));
+            }
+        }
+        if (hits.isEmpty()) {
+            // Plain numbers only count when no "500rb" / word amount is present: "transfer ke 1234567890
+            // 50rb" names an account number, not a second amount. Long runs (>= 10 digits) are account or
+            // phone numbers whenever a shorter number is also present.
+            List<AmountHit> plain = new java.util.ArrayList<>();
+            List<AmountHit> longRuns = new java.util.ArrayList<>();
+            Matcher pm = PLAIN_AMOUNT.matcher(normalized);
+            while (pm.find()) {
+                String raw = pm.group(1);
+                try {
+                    long parsed = Long.parseLong(raw.replace(".", ""));
+                    if (parsed <= 0) {
+                        continue;
+                    }
+                    AmountHit hit = new AmountHit(pm.start(), parsed);
+                    if (!raw.contains(".") && raw.length() >= 10) {
+                        longRuns.add(hit);
+                    } else {
+                        plain.add(hit);
+                    }
+                } catch (NumberFormatException ignored) {
+                    // not an amount
+                }
+            }
+            hits = plain.isEmpty() ? longRuns : plain;
+        }
+        if (hits.isEmpty()) {
+            return new AmountReading(null, false);
+        }
+        hits.sort(java.util.Comparator.comparingInt(AmountHit::start));
+        if (hits.stream().map(AmountHit::value).distinct().count() == 1) {
+            return new AmountReading(hits.getFirst().value(), false);
         }
 
-        Matcher pm = PLAIN_AMOUNT.matcher(normalized);
-        if (pm.find()) {
-            try {
-                long parsed = Long.parseLong(pm.group(1).replace(".", ""));
-                return parsed > 0 ? parsed : null;
-            } catch (NumberFormatException ignored) {
-                return null;
+        // Several different amounts: keep the ones not marked as the replaced value; a "jadi X" wins.
+        Long newest = null;
+        List<AmountHit> kept = new java.util.ArrayList<>();
+        for (AmountHit h : hits) {
+            String before = normalized.substring(Math.max(0, h.start() - 25), h.start());
+            if (NEW_VALUE_MARKER.matcher(before).find() && !NEGATED_JADI.matcher(before).find()) {
+                newest = h.value();
+            }
+            if (!OLD_VALUE_MARKER.matcher(before).find()) {
+                kept.add(h);
             }
         }
-        return null;
+        if (newest != null) {
+            return new AmountReading(newest, false);
+        }
+        if (!kept.isEmpty() && kept.size() < hits.size()
+                && kept.stream().map(AmountHit::value).distinct().count() == 1) {
+            return new AmountReading(kept.getFirst().value(), false);
+        }
+        return new AmountReading(null, true);
     }
 
     public String extractRecipientQuery(String message) {

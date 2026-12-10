@@ -1,6 +1,7 @@
 package id.bni.nara.module.assistant.service;
 
 import id.bni.nara.common.util.FuzzyMatchUtil;
+import id.bni.nara.common.util.IdrFormatter;
 import id.bni.nara.module.accounts.model.entity.Account;
 import id.bni.nara.module.accounts.repository.AccountRepository;
 import id.bni.nara.module.assistant.parser.Tier0IndonesianParser;
@@ -51,11 +52,37 @@ public class TransferFollowUpService {
     public enum ConfirmationReply { YES, NO, NONE }
 
     /** Slots found in a follow-up message. A null field means the user did not mention it. */
-    public record FollowUpSlots(Long amount, String recipientQuery, Account sourceAccount) {
+    public record FollowUpSlots(Long amount, String recipientQuery, Account sourceAccount, String amountNote) {
+        public FollowUpSlots(Long amount, String recipientQuery, Account sourceAccount) {
+            this(amount, recipientQuery, sourceAccount, null);
+        }
+
+        public FollowUpSlots withRelativeAmount(RelativeAmount rel) {
+            return new FollowUpSlots(rel.amount(), recipientQuery, sourceAccount, rel.note());
+        }
+
         public boolean isEmpty() {
             return amount == null && recipientQuery == null && sourceAccount == null;
         }
     }
+
+    /**
+     * An amount revision relative to the draft ("tambah 50rb lagi", "kurangi 20rb", "dua kali lipat",
+     * "setengahnya"). {@code amount} is null when the result would be zero or negative.
+     */
+    public record RelativeAmount(Long amount, String note) {
+        public boolean valid() {
+            return amount != null && amount > 0;
+        }
+    }
+
+    private static final Pattern REL_ADD = Pattern.compile(
+            "\\b(?:tambah(?:in|kan|i)?|ditambah(?:in)?|plus|naik(?:in|kan)?|dinaikin)\\b(?!\\s+(?:jadi|jadinya|ke)\\b)(?:\\s+lagi)?\\s+(?:rp\\.?\\s*)?(?=\\S)");
+    private static final Pattern REL_SUB = Pattern.compile(
+            "\\b(?:kurang(?:in|i|kan)?|dikurang(?:in|i)?|potong|minus|turun(?:in|kan)?|diturunin)\\b(?!\\s+(?:jadi|jadinya|ke|lebih)\\b)(?:\\s+lagi)?\\s+(?:rp\\.?\\s*)?(?=\\S)");
+    private static final Pattern REL_DOUBLE = Pattern.compile("\\b(?:dua\\s+kali(?:\\s+lipat)?(?:nya)?|2\\s*x|2\\s+kali|dobel(?:in)?|double)\\b");
+    private static final Pattern REL_HALF = Pattern.compile(
+            "\\b(?:setengahnya|separuhnya|separuh|setengah\\s+(?:aja|saja|dari|nya|deh)|(?:jadi|jadiin)\\s+setengah)\\b(?!\\s*(?:juta|jt|ribu|rb|k)\\b)");
 
     private static final Pattern SOURCE_PHRASE = Pattern.compile(
             "\\b(?:(?:pakai|pake|pakek|dari|via|lewat)\\s+(?:rekening|rek|akun)?"
@@ -80,7 +107,8 @@ public class TransferFollowUpService {
             "ganti", "ubah", "diganti", "diubah", "nominal", "nominalnya", "transfer", "transfernya", "kirim", "kirimnya",
             "rp", "rupiah", "mau", "tolong", "kok", "gak", "nggak", "ga", "tapi", "bukan", "kalo", "kalau", "dulu",
             "cukup", "segitu", "aku", "saya", "ku", "sebesar", "senilai",
-            "setengah", "sejuta", "seratus", "gopek", "cepek", "gocap", "satu", "dua", "tiga", "empat", "lima", "enam",
+            "naikin", "dinaikin", "turunin", "diturunin", "tambahin", "kurangin",
+            "setengah", "sejuta", "seratus", "gopek", "cepek", "gocap", "seceng", "noceng", "goceng", "ceban", "goban", "satu", "dua", "tiga", "empat", "lima", "enam",
             "tujuh", "delapan", "sembilan", "sepuluh", "puluh", "ratus", "ribu", "juta", "rb", "jt", "k"
     );
 
@@ -266,6 +294,52 @@ public class TransferFollowUpService {
                 """,
                 userId, keepIntentId, userId, sessionId
         );
+    }
+
+    /** Cancels every still-active assistant draft of this session ("gak jadi", "batalin"). */
+    public int cancelSessionDrafts(String userId, String sessionId) {
+        // No intent id has this value, so no draft is kept.
+        return cancelOtherSessionDrafts(userId, sessionId, "-");
+    }
+
+    /**
+     * Reads a revision relative to {@code current}: "tambah 50rb lagi" adds, "kurangi 20rb" subtracts,
+     * "dua kali lipat" doubles and "setengahnya" halves. Empty when the message is not relative or the
+     * draft has no amount yet.
+     */
+    public Optional<RelativeAmount> relativeAmount(String message, Long current) {
+        if (message == null || current == null || current <= 0) {
+            return Optional.empty();
+        }
+        String lower = message.toLowerCase();
+        Matcher add = REL_ADD.matcher(lower);
+        if (add.find()) {
+            Long delta = tier0Parser.parseIndonesianAmount(lower.substring(add.start()));
+            if (delta != null) {
+                long next = current + delta;
+                return Optional.of(new RelativeAmount(next, IdrFormatter.formatIdr(current) + " + "
+                        + IdrFormatter.formatIdr(delta) + " = " + IdrFormatter.formatIdr(next)));
+            }
+        }
+        Matcher sub = REL_SUB.matcher(lower);
+        if (sub.find()) {
+            Long delta = tier0Parser.parseIndonesianAmount(lower.substring(sub.start()));
+            if (delta != null) {
+                long next = current - delta;
+                return Optional.of(new RelativeAmount(next > 0 ? next : null, IdrFormatter.formatIdr(current) + " - "
+                        + IdrFormatter.formatIdr(delta) + (next > 0 ? " = " + IdrFormatter.formatIdr(next) : "")));
+            }
+        }
+        if (REL_DOUBLE.matcher(lower).find() && tier0Parser.parseIndonesianAmount(lower) == null) {
+            long next = current * 2;
+            return Optional.of(new RelativeAmount(next, "2 x " + IdrFormatter.formatIdr(current) + " = " + IdrFormatter.formatIdr(next)));
+        }
+        if (REL_HALF.matcher(lower).find() && tier0Parser.parseIndonesianAmount(lower) == null) {
+            long next = current / 2;
+            return Optional.of(new RelativeAmount(next > 0 ? next : null,
+                    IdrFormatter.formatIdr(current) + " / 2 = " + IdrFormatter.formatIdr(next)));
+        }
+        return Optional.empty();
     }
 
     public FollowUpSlots extractSlots(String userId, String message) {

@@ -10,6 +10,9 @@ import id.bni.nara.module.accounts.repository.AccountRepository;
 import id.bni.nara.module.auth.service.PinVerificationService;
 import id.bni.nara.module.gamification.service.GamificationService;
 import id.bni.nara.module.gamification.service.QuestSyncService;
+import id.bni.nara.module.insights.mapper.InsightsMapper;
+import id.bni.nara.module.insights.repository.InsightsTransactionRepository;
+import id.bni.nara.module.insights.repository.RecapSettingRepository;
 import id.bni.nara.module.insights.service.InsightsService;
 import id.bni.nara.module.privacy.service.PrivacyService;
 import id.bni.nara.module.transactions.mapper.TransactionMapper;
@@ -27,6 +30,9 @@ import id.bni.nara.module.transfers.repository.projection.TransferDraftStateProj
 import id.bni.nara.module.transfers.service.TransferLedgerService;
 import id.bni.nara.module.transfers.service.TransferRecipientService;
 import id.bni.nara.module.transfers.service.TransfersService;
+import id.bni.nara.module.wrapped.mapper.WrappedMapper;
+import id.bni.nara.module.wrapped.repository.WrappedSnapshotRepository;
+import id.bni.nara.module.wrapped.repository.WrappedTransactionRepository;
 import id.bni.nara.module.wrapped.service.WrappedService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -34,7 +40,6 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
@@ -187,17 +192,22 @@ class BackendAuditFixesUnitTest {
 
     @Test
     void wrappedAndInsights_rejectMalformedPeriodBeforeQueryingDatabase() {
-        JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
         PrivacyService privacyService = mock(PrivacyService.class);
         when(privacyService.isWrappedAllowed("usr_01")).thenReturn(true);
+        WrappedTransactionRepository wrappedTransactions = mock(WrappedTransactionRepository.class);
+        WrappedSnapshotRepository wrappedSnapshots = mock(WrappedSnapshotRepository.class);
+        InsightsTransactionRepository insightsTransactions = mock(InsightsTransactionRepository.class);
+        RecapSettingRepository recapSettings = mock(RecapSettingRepository.class);
 
         WrappedService wrappedService = new WrappedService(
-                jdbcTemplate,
+                wrappedTransactions,
+                wrappedSnapshots,
+                new WrappedMapper(),
                 privacyService,
                 mock(GamificationService.class),
                 new ObjectMapper()
         );
-        InsightsService insightsService = new InsightsService(jdbcTemplate);
+        InsightsService insightsService = new InsightsService(insightsTransactions, recapSettings, new InsightsMapper());
 
         assertThatThrownBy(() -> wrappedService.getWrapped("usr_01", "2026-99"))
                 .isInstanceOf(DateTimeParseException.class);
@@ -206,7 +216,7 @@ class BackendAuditFixesUnitTest {
         assertThatThrownBy(() -> insightsService.getCategoryTransactions("usr_01", "FOOD_BEVERAGE", "2026-99", null, null))
                 .isInstanceOf(DateTimeParseException.class);
 
-        verifyNoInteractions(jdbcTemplate);
+        verifyNoInteractions(wrappedTransactions, wrappedSnapshots, insightsTransactions, recapSettings);
     }
 
     @Test

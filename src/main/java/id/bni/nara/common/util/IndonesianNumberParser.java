@@ -29,9 +29,13 @@ public final class IndonesianNumberParser {
             "enam", 6L, "tujuh", 7L, "delapan", 8L, "sembilan", 9L
     );
 
-    /** Slang amounts that stand on their own. */
+    /**
+     * Slang amounts that stand on their own. gopek/cepek/gocap keep their established in-app meaning
+     * (500rb/100rb/50rb, the confirmation card shows the figure); the "-ceng" family is unambiguous.
+     */
     private static final Map<String, Long> COLLOQUIAL = Map.of(
-            "gopek", 500_000L, "cepek", 100_000L, "gocap", 50_000L
+            "gopek", 500_000L, "cepek", 100_000L, "gocap", 50_000L,
+            "seceng", 1_000L, "noceng", 2_000L, "goceng", 5_000L, "ceban", 10_000L, "goban", 50_000L
     );
 
     private static final Set<String> STRUCTURE_WORDS = Set.of(
