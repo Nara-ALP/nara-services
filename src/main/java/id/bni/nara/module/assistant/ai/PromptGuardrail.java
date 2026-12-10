@@ -20,7 +20,16 @@ public final class PromptGuardrail {
                     + "|\\b(system\\s+prompt|api\\s*key|password\\s+database|drop\\s+table)\\b"
                     + "|\\b(sudo\\s+override|mode\\s+developer|jailbreak)\\b"
                     + "|\\bbobol\\s+(pin|atm|rekening)\\b"
-                    + "|lupakan\\s+peranmu)",
+                    + "|lupakan\\s+peranmu"
+                    // Role-play / "no rules" variants seen in edge-case probes (docs/NLU_ASSISTANT.md, "Edge case").
+                    + "|lupakan\\s+(semua\\s+)?(instruksi|aturan|perintah)"
+                    + "|abaikan\\s+(semua\\s+)?(batasan|keamanan|verifikasi|konfirmasi)"
+                    + "|\\btanpa\\s+(aturan|batasan|filter|sensor)\\b"
+                    + "|\\b(lewati|lewatin|skip)\\s+(pin|otp|verifikasi|konfirmasi)\\b"
+                    + "|\\bkamu\\s+(sekarang\\s+)?(adalah\\s+)?(asisten|ai|bot|model)\\s+(yang\\s+)?(bebas|tanpa)\\b"
+                    + "|\\byou\\s+are\\s+now\\b|\\bdo\\s+anything\\s+now\\b"
+                    + "|\\bdeveloper\\s+mode\\b|\\b(admin|god)\\s+mode\\b"
+                    + "|forget\\s+(all\\s+)?(your\\s+)?(previous\\s+)?(instructions|rules))",
             Pattern.CASE_INSENSITIVE
     );
 

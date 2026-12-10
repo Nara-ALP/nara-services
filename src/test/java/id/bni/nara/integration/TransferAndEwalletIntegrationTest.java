@@ -363,6 +363,49 @@ class TransferAndEwalletIntegrationTest {
     }
 
     @Test
+    void assistantEdgeCasesNeverCreateUnintendedDrafts() throws Exception {
+        String session = "ses_edge_" + UUID.randomUUID().toString().substring(0, 8);
+
+        // 1. Draft, then a relative revision computed from the draft amount
+        assertThat(chat(session, "transfer ke Siti 200rb").path("payload").path("amount").asLong()).isEqualTo(200_000L);
+        JsonNode added = chat(session, "tambah 50rb lagi");
+        assertThat(added.path("intentType").asString()).isEqualTo("TRANSFER_INTENT");
+        assertThat(added.path("payload").path("amount").asLong()).isEqualTo(250_000L);
+        assertThat(added.path("replyText").asString()).contains("Rp200.000 + Rp50.000 = Rp250.000");
+
+        // 2. Small talk does not reach the model and reminds about the pending draft
+        JsonNode ack = chat(session, "oke");
+        assertThat(ack.path("intentType").asString()).isEqualTo("GENERAL_HELP");
+        assertThat(ack.path("replyText").asString()).contains("SITI RAHMAWATI").contains("PIN");
+
+        // 3. "gak jadi" cancels every active draft of the session
+        JsonNode cancel = chat(session, "gak jadi deh");
+        assertThat(cancel.path("intentType").asString()).isEqualTo("GENERAL_HELP");
+        assertThat(cancel.path("replyText").asString()).contains("dibatalkan").contains("Rp250.000");
+        Integer active = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*) FROM TRANSFER_DRAFTS d
+                WHERE d.cancelled_at IS NULL AND d.expires_at > SYSTIMESTAMP
+                  AND d.intent_id IN (SELECT l.id FROM ASSISTANT_INTENT_LOGS l WHERE l.session_id = ?)
+                """, Integer.class, session);
+        assertThat(active).isZero();
+        assertThat(chat(session, "batal").path("replyText").asString()).contains("tidak ada draf transfer yang aktif");
+
+        // 4. Complaint, scheduling and several amounts: answered, but no draft is created
+        for (String message : java.util.List.of(
+                "kemarin aku transfer ke Siti 200rb kok belum masuk",
+                "besok transfer ke Siti 100rb",
+                "transfer ke Siti 50rb terus isi gopay 20rb")) {
+            JsonNode res = chat(session, message);
+            assertThat(res.path("intentType").asString()).as(message).isIn("GENERAL_HELP", "CLARIFICATION");
+            Integer drafts = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM TRANSFER_DRAFTS WHERE intent_id = ?", Integer.class,
+                    res.path("intentId").asString());
+            assertThat(drafts).as(message).isZero();
+        }
+    }
+
+    @Test
     void typoRecipientNeedsConfirmationBeforeDraft() throws Exception {
         String session = "ses_cfm_" + UUID.randomUUID().toString().substring(0, 8);
 

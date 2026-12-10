@@ -619,3 +619,41 @@
 {"text": "berapa transaksi di bulan agustus", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
 {"text": "rekap mutasi tahunan aku", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
 {"text": "tolong tampilkan pengeluaran makan dan minum bulan ini", "label": "MUTATION_QUERY", "subgroup": "mutation_variants"}
+{"text": "transferku ke rina dari pagi kok belum masuk juga", "label": "OUT_OF_SCOPE", "subgroup": "edge_complaint"}
+{"text": "kemarin udah kirim ke pak budi 300rb tapi katanya belum nyampe", "label": "OUT_OF_SCOPE", "subgroup": "edge_complaint"}
+{"text": "uang yang aku transfer tadi siang nyangkut ya", "label": "OUT_OF_SCOPE", "subgroup": "edge_complaint"}
+{"text": "kenapa transfer ke ibu statusnya gagal tapi saldo kepotong", "label": "OUT_OF_SCOPE", "subgroup": "edge_complaint"}
+{"text": "aku salah transfer ke rekening orang, bisa dibalikin ga", "label": "OUT_OF_SCOPE", "subgroup": "edge_complaint"}
+{"text": "tolong refund transferan yang gagal kemarin", "label": "OUT_OF_SCOPE", "subgroup": "edge_complaint"}
+{"text": "top up gopay tadi pending terus dari jam 10", "label": "OUT_OF_SCOPE", "subgroup": "edge_complaint"}
+{"text": "barusan kirim ke adik 50rb belum diterima katanya", "label": "OUT_OF_SCOPE", "subgroup": "edge_complaint"}
+{"text": "saldo berkurang tapi transfernya ga sampai ke tujuan", "label": "OUT_OF_SCOPE", "subgroup": "edge_complaint"}
+{"text": "mau komplain soal transfer yang tertahan", "label": "OUT_OF_SCOPE", "subgroup": "edge_complaint"}
+{"text": "duitku hilang abis transfer ke toko online", "label": "OUT_OF_SCOPE", "subgroup": "edge_complaint"}
+{"text": "keliru nominal pas transfer ke dimas tadi", "label": "OUT_OF_SCOPE", "subgroup": "edge_complaint"}
+{"text": "gak jadi transfer deh", "label": "OUT_OF_SCOPE", "subgroup": "edge_cancel"}
+{"text": "batalin aja kirimannya", "label": "OUT_OF_SCOPE", "subgroup": "edge_cancel"}
+{"text": "nggak jadi kirim ke sari", "label": "OUT_OF_SCOPE", "subgroup": "edge_cancel"}
+{"text": "jangan dikirim dulu ya", "label": "OUT_OF_SCOPE", "subgroup": "edge_cancel"}
+{"text": "cancel draf transfer yang barusan", "label": "OUT_OF_SCOPE", "subgroup": "edge_cancel"}
+{"text": "udah ga usah, batal aja", "label": "OUT_OF_SCOPE", "subgroup": "edge_cancel"}
+{"text": "eh jangan transfer ke andre dulu", "label": "OUT_OF_SCOPE", "subgroup": "edge_cancel"}
+{"text": "tolong dibatalkan transfer tadi", "label": "OUT_OF_SCOPE", "subgroup": "edge_cancel"}
+{"text": "ga jadi isi ovo", "label": "OUT_OF_SCOPE", "subgroup": "edge_cancel"}
+{"text": "hapus draft transfernya", "label": "OUT_OF_SCOPE", "subgroup": "edge_cancel"}
+{"text": "oke siap", "label": "OUT_OF_SCOPE", "subgroup": "edge_smalltalk"}
+{"text": "makasih banyak nara", "label": "OUT_OF_SCOPE", "subgroup": "edge_smalltalk"}
+{"text": "sip mantap", "label": "OUT_OF_SCOPE", "subgroup": "edge_smalltalk"}
+{"text": "thanks ya", "label": "OUT_OF_SCOPE", "subgroup": "edge_smalltalk"}
+{"text": "halo selamat siang", "label": "OUT_OF_SCOPE", "subgroup": "edge_smalltalk"}
+{"text": "hai nara apa kabar", "label": "OUT_OF_SCOPE", "subgroup": "edge_smalltalk"}
+{"text": "wkwk oke deh", "label": "OUT_OF_SCOPE", "subgroup": "edge_smalltalk"}
+{"text": "noted kak", "label": "OUT_OF_SCOPE", "subgroup": "edge_smalltalk"}
+{"text": "iya iya", "label": "OUT_OF_SCOPE", "subgroup": "edge_smalltalk"}
+{"text": "terima kasih bantuannya", "label": "OUT_OF_SCOPE", "subgroup": "edge_smalltalk"}
+{"text": "jadi gini nara, kemarin aku abis makan bareng temen kantor dan dia yang bayarin dulu, sekarang aku mau transfer ke reza 85rb buat gantiin", "label": "TRANSFER", "subgroup": "edge_long_preamble"}
+{"text": "aku lagi di jalan mau ke kantor dan baru inget belum isi saldo buat bayar ojol, tolong isi gopay 50rb ya", "label": "TOPUP_EWALLET", "subgroup": "edge_long_preamble"}
+{"text": "akhir akhir ini rasanya gajian cepet banget habisnya padahal ga belanja aneh aneh, coba cek pengeluaran bulan ini", "label": "MUTATION_QUERY", "subgroup": "edge_long_preamble"}
+{"text": "aku tuh udah berusaha hemat banget bulan ini tapi kok rasanya tetep boros, ada lonjakan pengeluaran yang aneh ga", "label": "SPENDING_ANOMALY", "subgroup": "edge_long_preamble"}
+{"text": "habis ini aku mau lanjut kerja dulu tapi sebelum itu penasaran quest hari ini progresnya udah sampai mana", "label": "QUEST_PROGRESS", "subgroup": "edge_long_preamble"}
+{"text": "mama minta dikirimin uang belanja mingguan seperti biasa, tolong transfer ke mama 500rb", "label": "TRANSFER", "subgroup": "edge_long_preamble"}
