@@ -42,8 +42,12 @@ import id.bni.nara.module.assistant.support.AssistantEdgeCaseHandler;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionOperations;
 
 import java.util.List;
 import java.util.Optional;
@@ -56,7 +60,9 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -109,7 +115,8 @@ class AssistantServiceUnitTest {
                 assistantEwalletTopupDraftService,
                 assistantEwalletTopupService,
                 assistantAnalyticsService,
-                assistantIntentLogService
+                assistantIntentLogService,
+                TransactionOperations.withoutTransaction()
         );
     }
 
@@ -393,6 +400,54 @@ class AssistantServiceUnitTest {
                 "usr_01", new AssistantChatRequest("ses_09", "tambah 50rb", null, null, null), AssistantChannelEnum.TEXT.name()
         );
         assertThat(updatedResponse.intentType()).isEqualTo(AssistantIntentTypeEnum.TRANSFER_INTENT.name());
+    }
+
+    @Test
+    void chat_resolvesIntentOutsideTransactionBeforeExecutingTransactionalCallback() {
+        Tier0IndonesianParser tier0Parser = new Tier0IndonesianParser();
+        TransferFollowUpParser transferFollowUpParser = new TransferFollowUpParser(tier0Parser);
+        AssistantEdgeCaseHandler edgeCaseHandler = new AssistantEdgeCaseHandler(
+                new ConversationEdgeCases(tier0Parser),
+                transferFollowUpService,
+                tier0Parser
+        );
+        AssistantIntentResolver spyResolver = spy(new AssistantIntentResolver(
+                tier0Parser,
+                recipientSlotResolver,
+                aiProviderRouter,
+                transferFollowUpService,
+                transferFollowUpParser,
+                assistantTransferService,
+                edgeCaseHandler
+        ));
+        TransactionOperations spyTxOps = spy(new TransactionOperations() {
+            @Override
+            public <T> T execute(TransactionCallback<T> action) {
+                return action.doInTransaction(mock(TransactionStatus.class));
+            }
+        });
+        AssistantService txScopedService = new AssistantService(
+                spyResolver,
+                transferFollowUpService,
+                assistantTransferService,
+                assistantEwalletTopupDraftService,
+                assistantEwalletTopupService,
+                assistantAnalyticsService,
+                assistantIntentLogService,
+                spyTxOps
+        );
+
+        when(aiProviderRouter.onnxAnalysisForRouting(anyString())).thenReturn(Optional.empty());
+        when(assistantAnalyticsService.handleQuestProgress(eq("usr_01"), anyString()))
+                .thenAnswer(inv -> new AssistantChatResponse(inv.getArgument(1), "QUEST_PROGRESS", "Level 1", null));
+
+        AssistantChatRequest req = new AssistantChatRequest("ses_tx", "cek quest saya", null, null, null);
+        AssistantChatResponse response = txScopedService.chat("usr_01", req, AssistantChannelEnum.TEXT.name());
+
+        assertThat(response.intentType()).isEqualTo("QUEST_PROGRESS");
+        InOrder order = inOrder(spyResolver, spyTxOps);
+        order.verify(spyResolver).resolve("usr_01", req);
+        order.verify(spyTxOps).execute(any());
     }
 
     // [STT temporarily disabled]

@@ -48,6 +48,16 @@ class PiiRedactionLoggingFilterTest {
     }
 
     @Test
+    void masksEmailsAndFormattedPhoneNumbersWithoutTouchingAmounts() {
+        assertThat(PiiRedactionLoggingFilter.redact("kirim bukti ke budi.santoso@bni.co.id"))
+                .isEqualTo("kirim bukti ke ******");
+        assertThat(PiiRedactionLoggingFilter.redact("hubungi +62 812-3456-7890 atau 0812 3456 7890"))
+                .isEqualTo("hubungi ******890 atau ******890");
+        assertThat(PiiRedactionLoggingFilter.redact("transfer 2500000 ke Siti"))
+                .isEqualTo("transfer 2500000 ke Siti");
+    }
+
+    @Test
     void leavesOrdinaryMessagesUnchanged() {
         String raw = "transfer 1500000 ke Siti buat bayar pinjaman, topup gopay 50000";
         assertThat(PiiRedactionLoggingFilter.redact(raw)).isEqualTo(raw);

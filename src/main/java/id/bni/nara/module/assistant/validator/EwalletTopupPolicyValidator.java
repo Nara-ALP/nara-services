@@ -87,6 +87,10 @@ public class EwalletTopupPolicyValidator {
                 && !draft.getEwalletAccountId().equals(executeRequest.optionId().trim())) {
             throw AssistantErrorEnum.TOPUP_DRAFT_OPTION_MISMATCH.toException();
         }
+        if (draft.getIntentId() != null
+                && !draft.getIntentId().equals(executeRequest.intentId().trim())) {
+            throw AssistantErrorEnum.TOPUP_DRAFT_INTENT_MISMATCH.toException();
+        }
     }
 
     public void ensureSufficientBalance(BigDecimal availableBalance, BigDecimal totalAmount) {

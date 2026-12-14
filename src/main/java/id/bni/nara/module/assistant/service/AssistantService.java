@@ -21,6 +21,7 @@ import id.bni.nara.module.transfers.model.dto.response.TransferReceiptDataDto;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
@@ -36,13 +37,29 @@ public class AssistantService {
     private final AssistantEwalletTopupService assistantEwalletTopupService;
     private final AssistantAnalyticsService assistantAnalyticsService;
     private final AssistantIntentLogService assistantIntentLogService;
+    private final TransactionOperations transactionOperations;
 
-    @Transactional
+    /**
+     * Resolves NLU intent outside any DB transaction so local/cloud AI calls never hold Hikari
+     * connections, then opens a short transaction solely for draft writes and intent audit logging.
+     */
     public AssistantChatResponse chat(String userId, AssistantChatRequest req, String inputChannel) {
         long startNs = System.nanoTime();
         ResolvedChatIntent resolved = assistantIntentResolver.resolve(userId, req);
         String intentId = generateIntentId();
+        return transactionOperations.execute(
+                status -> executeResolvedIntent(userId, req, inputChannel, startNs, resolved, intentId)
+        );
+    }
 
+    private AssistantChatResponse executeResolvedIntent(
+            String userId,
+            AssistantChatRequest req,
+            String inputChannel,
+            long startNs,
+            ResolvedChatIntent resolved,
+            String intentId
+    ) {
         AtomicBoolean intentAlreadyLogged = new AtomicBoolean(false);
         BiConsumer<String, AssistantPayload> persistIntentNow = (outcome, payload) -> {
             if (intentAlreadyLogged.compareAndSet(false, true)) {
