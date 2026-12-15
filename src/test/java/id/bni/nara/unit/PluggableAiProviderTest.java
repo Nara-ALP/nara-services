@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -170,5 +171,55 @@ class PluggableAiProviderTest {
                 new DisabledAiProvider()
         );
         assertThat(routerFallback.activeLlmProvider().providerId()).isEqualTo("openai-compatible");
+    }
+
+    @Test
+    void cloudProvidersRedactPiiBeforeSendingPrompt() throws IOException {
+        AtomicReference<String> capturedOpenAiBody = new AtomicReference<>();
+        AtomicReference<String> capturedGeminiBody = new AtomicReference<>();
+
+        server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            capturedOpenAiBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] bytes = "{\"choices\":[{\"message\":{\"content\":\"{\\\"action\\\":\\\"TRANSFER\\\",\\\"confidence\\\":0.9}\"}}]}"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+        server.createContext("/v1beta/models/gemini-2.5-flash:generateContent", exchange -> {
+            capturedGeminiBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] bytes = "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"{\\\"action\\\":\\\"TRANSFER\\\",\\\"confidence\\\":0.9}\"}]}}]}"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+        server.start();
+
+        String rawPiiMessage = "kirim 250000 ke rekening 1000000001 pin saya 123456 email budi@bni.co.id hp +62 812-3456-7890";
+
+        String oaiUrl = "http://localhost:" + server.getAddress().getPort() + "/v1";
+        AiProviderProperties oaiProps = new AiProviderProperties(
+                "openai-compatible", oaiUrl, "sk-test", "gpt-4o-mini", 5000, null
+        );
+        new OpenAiCompatibleAiProvider(RestClient.builder(), objectMapper, oaiProps).extractIntent(rawPiiMessage);
+
+        String geminiUrl = "http://localhost:" + server.getAddress().getPort() + "/v1beta";
+        AiProviderProperties geminiProps = new AiProviderProperties(
+                "gemini", geminiUrl, "gem-test", "gemini-2.5-flash", 5000, null
+        );
+        new GeminiNativeAiProvider(RestClient.builder(), objectMapper, geminiProps).extractIntent(rawPiiMessage);
+
+        assertThat(capturedOpenAiBody.get())
+                .doesNotContain("1000000001", "123456", "budi@bni.co.id", "812-3456-7890")
+                .contains("******001", "pin saya ******", "******890");
+        assertThat(capturedGeminiBody.get())
+                .doesNotContain("1000000001", "123456", "budi@bni.co.id", "812-3456-7890")
+                .contains("******001", "pin saya ******", "******890");
     }
 }

@@ -1,6 +1,7 @@
 package id.bni.nara.module.assistant.ai;
 
 import id.bni.nara.common.config.AiProviderProperties;
+import id.bni.nara.common.config.PiiRedactionLoggingFilter;
 // [STT temporarily disabled]
 // import id.bni.nara.common.exception.error.BusinessException;
 // import id.bni.nara.module.assistant.model.constants.AssistantErrorEnum;
@@ -70,7 +71,8 @@ public class GeminiNativeAiProvider implements LlmNluProvider /* [STT temporaril
     // }
 
     @Override
-    public Optional<ExtractedNluIntent> extractIntent(String sanitizedMessage) {
+    public Optional<ExtractedNluIntent> extractIntent(String message) {
+        String sanitizedMessage = PiiRedactionLoggingFilter.redact(message);
         if (!isEnabled() || sanitizedMessage == null || sanitizedMessage.isBlank()) {
             return Optional.empty();
         }

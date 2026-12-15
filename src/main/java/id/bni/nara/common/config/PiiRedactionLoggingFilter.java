@@ -32,12 +32,23 @@ public class PiiRedactionLoggingFilter extends OncePerRequestFilter {
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
+    /** Email addresses anywhere in text or JSON payloads. */
+    private static final Pattern EMAIL_PATTERN = Pattern.compile(
+            "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b"
+    );
+
+    /** Formatted Indonesian mobile phone numbers with spaces or hyphens: "+62 812-3456-7890", "0812 3456 7890". */
+    private static final Pattern FORMATTED_PHONE_PATTERN = Pattern.compile(
+            "(?<!\\d)(?:\\+62|62|0)\\s*8\\d{1,3}(?:[\\s-]\\d{2,4}){2,3}(?!\\d)"
+    );
+
     /** Account numbers, NIK, phone numbers: any run of 10+ digits. Amounts like 1500000 stay readable. */
     private static final Pattern LONG_DIGIT_RUN = Pattern.compile("(?<!\\d)\\d{10,}(?!\\d)");
+    private static final Pattern NON_DIGIT = Pattern.compile("\\D");
 
     /**
-     * Masks secrets and personal identifiers before a message or payload is logged or stored
-     * (ASSISTANT_INTENT_LOGS.message_redacted). Only for logging: NLU always sees the original text.
+     * Masks secrets and personal identifiers before a message or payload is logged, stored
+     * ({@code ASSISTANT_INTENT_LOGS.message_redacted}), or sent to an external cloud AI provider.
      */
     public static String redact(String raw) {
         if (raw == null || raw.isBlank()) {
@@ -46,6 +57,11 @@ public class PiiRedactionLoggingFilter extends OncePerRequestFilter {
         String out = maskJsonFields(raw);
         out = FREE_TEXT_SECRET.matcher(out).replaceAll(m ->
                 Matcher.quoteReplacement(m.group(1) + m.group(2) + MASK));
+        out = EMAIL_PATTERN.matcher(out).replaceAll(MASK);
+        out = FORMATTED_PHONE_PATTERN.matcher(out).replaceAll(m -> {
+            String digits = NON_DIGIT.matcher(m.group()).replaceAll("");
+            return digits.length() > 3 ? MASK + digits.substring(digits.length() - 3) : MASK;
+        });
         out = LONG_DIGIT_RUN.matcher(out).replaceAll(m -> {
             String digits = m.group();
             return MASK + digits.substring(digits.length() - 3);

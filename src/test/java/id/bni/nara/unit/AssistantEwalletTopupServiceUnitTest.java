@@ -165,6 +165,29 @@ class AssistantEwalletTopupServiceUnitTest {
     }
 
     @Test
+    void executeTopupBill_rejectsIntentIdMismatchBeforePinVerification() {
+        EwalletDraftStateProjection draft = mockActiveDraft("usr_01", "tb_gopay_01", "acc_01", 50_000L, 1500L);
+        when(ewalletTopupRepository.findExecutedReceiptByUserIdAndIdempotencyKey("usr_01", "idem-intent"))
+                .thenReturn(Optional.empty());
+        when(ewalletTopupDraftRepository.findDraftStateByTokenHash(anyString()))
+                .thenReturn(Optional.of(draft));
+
+        AssistantTopupBillExecuteRequest req = new AssistantTopupBillExecuteRequest(
+                "intent_other", "bill_inq_1", "tb_gopay_01", "acc_01", 50_000L, "123456"
+        );
+
+        assertThatThrownBy(() -> service.executeTopupBill("usr_01", "idem-intent", req, "ses_1", "127.0.0.1"))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> {
+                    BusinessException be = (BusinessException) ex;
+                    assertThat(be.getErrorCode()).isEqualTo(ErrorCodeEnum.VALIDATION_ERROR);
+                    assertThat(be.getMessage()).isEqualTo(AssistantErrorEnum.TOPUP_DRAFT_INTENT_MISMATCH.getMessage());
+                });
+
+        verifyNoInteractions(pinVerificationService);
+    }
+
+    @Test
     void executeTopupBill_rejectsFrozenSourceAccount() {
         EwalletDraftStateProjection draft = mockActiveDraft("usr_01", "tb_gopay_01", "acc_01", 50_000L, 1500L);
         when(ewalletTopupRepository.findExecutedReceiptByUserIdAndIdempotencyKey("usr_01", "idem-3"))

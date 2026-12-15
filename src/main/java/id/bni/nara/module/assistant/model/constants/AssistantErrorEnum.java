@@ -21,6 +21,7 @@ public enum AssistantErrorEnum {
     TOPUP_DRAFT_AMOUNT_MISMATCH(ErrorCodeEnum.VALIDATION_ERROR, "Top-up amount does not match the inquiry draft."),
     TOPUP_DRAFT_SOURCE_MISMATCH(ErrorCodeEnum.VALIDATION_ERROR, "Source account does not match the e-wallet top-up draft."),
     TOPUP_DRAFT_OPTION_MISMATCH(ErrorCodeEnum.VALIDATION_ERROR, "Target e-wallet account does not match the top-up draft."),
+    TOPUP_DRAFT_INTENT_MISMATCH(ErrorCodeEnum.VALIDATION_ERROR, "Intent ID does not match the e-wallet top-up draft."),
     SOURCE_ACCOUNT_INVALID(ErrorCodeEnum.FORBIDDEN, "Source account is invalid or does not belong to this user."),
     SOURCE_ACCOUNT_INACTIVE(ErrorCodeEnum.ACCOUNT_INACTIVE, "Source account is inactive or frozen."),
     EWALLET_ACCOUNT_NOT_FOUND(ErrorCodeEnum.RECIPIENT_NOT_FOUND, "E-wallet account not found."),
