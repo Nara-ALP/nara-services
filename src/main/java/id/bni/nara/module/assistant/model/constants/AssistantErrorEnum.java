@@ -29,14 +29,13 @@ public enum AssistantErrorEnum {
     TOPUP_AMOUNT_BELOW_MIN(ErrorCodeEnum.VALIDATION_ERROR, "Top-up amount is below the provider minimum limit."),
     TOPUP_AMOUNT_ABOVE_MAX(ErrorCodeEnum.VALIDATION_ERROR, "Top-up amount exceeds the provider maximum limit."),
     INSUFFICIENT_BALANCE_TOPUP(ErrorCodeEnum.INSUFFICIENT_BALANCE, "Insufficient account balance for e-wallet top-up."),
-    DUPLICATE_TOPUP(ErrorCodeEnum.DUPLICATE_TRANSACTION, "Duplicate e-wallet top-up detected.");
-    // [STT temporarily disabled]
-    // AUDIO_FILE_EMPTY(ErrorCodeEnum.VALIDATION_ERROR, "Audio file cannot be empty."),
-    // AUDIO_READ_FAILED(ErrorCodeEnum.VALIDATION_ERROR, "Failed to read uploaded audio stream."),
-    // EMPTY_TRANSCRIPT(ErrorCodeEnum.VALIDATION_ERROR, "Voice input could not be understood. Please record again."),
-    // STT_PROVIDER_DISABLED(ErrorCodeEnum.FEATURE_MAINTENANCE, "Speech-to-text service is currently disabled. Please type your command in chat."),
-    // STT_PROVIDER_UNAVAILABLE(ErrorCodeEnum.FEATURE_MAINTENANCE, "Speech-to-text service is not configured. Please type your command in chat."),
-    // STT_TRANSCRIPTION_FAILED(ErrorCodeEnum.VALIDATION_ERROR, "Failed to process voice recording. Please record again or type in chat.");
+    DUPLICATE_TOPUP(ErrorCodeEnum.DUPLICATE_TRANSACTION, "Duplicate e-wallet top-up detected."),
+    AUDIO_FILE_EMPTY(ErrorCodeEnum.VALIDATION_ERROR, "Audio file cannot be empty."),
+    AUDIO_READ_FAILED(ErrorCodeEnum.VALIDATION_ERROR, "Failed to read uploaded audio stream."),
+    EMPTY_TRANSCRIPT(ErrorCodeEnum.VALIDATION_ERROR, "Voice input could not be understood. Please record again."),
+    STT_PROVIDER_DISABLED(ErrorCodeEnum.FEATURE_MAINTENANCE, "Speech-to-text service is currently disabled. Please type your command in chat."),
+    STT_PROVIDER_UNAVAILABLE(ErrorCodeEnum.FEATURE_MAINTENANCE, "Speech-to-text service is not configured. Please type your command in chat."),
+    STT_TRANSCRIPTION_FAILED(ErrorCodeEnum.VALIDATION_ERROR, "Failed to process voice recording. Please record again or type in chat.");
 
     private final ErrorCodeEnum errorCode;
     private final String message;

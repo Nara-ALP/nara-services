@@ -1,19 +1,16 @@
 package id.bni.nara.unit;
 
-// [STT temporarily disabled]
-// import id.bni.nara.common.constants.ErrorCodeEnum;
-// import id.bni.nara.common.exception.error.BusinessException;
+import id.bni.nara.common.constants.ErrorCodeEnum;
+import id.bni.nara.common.exception.error.BusinessException;
 import id.bni.nara.module.assistant.ai.AiProviderRouter;
-// [STT temporarily disabled]
-// import id.bni.nara.module.assistant.ai.DisabledAiProvider;
+import id.bni.nara.module.assistant.ai.DisabledAiProvider;
 import id.bni.nara.module.assistant.ai.ExtractedNluIntent;
 import id.bni.nara.module.assistant.ai.LlmNluProvider;
 import id.bni.nara.module.assistant.ai.NluRoutingMode;
 import id.bni.nara.module.assistant.ai.OnnxLocalNluProvider;
 import id.bni.nara.module.assistant.model.constants.AssistantChannelEnum;
-// [STT temporarily disabled]
-// import id.bni.nara.module.assistant.model.constants.AssistantErrorDetailKeyEnum;
-// import id.bni.nara.module.assistant.model.constants.AssistantErrorEnum;
+import id.bni.nara.module.assistant.model.constants.AssistantErrorDetailKeyEnum;
+import id.bni.nara.module.assistant.model.constants.AssistantErrorEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantIntentOutcomeEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantIntentTypeEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantModelVersionEnum;
@@ -53,8 +50,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
-// [STT temporarily disabled]
-// import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -116,7 +112,8 @@ class AssistantServiceUnitTest {
                 assistantEwalletTopupService,
                 assistantAnalyticsService,
                 assistantIntentLogService,
-                TransactionOperations.withoutTransaction()
+                TransactionOperations.withoutTransaction(),
+                aiProviderRouter
         );
     }
 
@@ -434,7 +431,8 @@ class AssistantServiceUnitTest {
                 assistantEwalletTopupService,
                 assistantAnalyticsService,
                 assistantIntentLogService,
-                spyTxOps
+                spyTxOps,
+                aiProviderRouter
         );
 
         when(aiProviderRouter.onnxAnalysisForRouting(anyString())).thenReturn(Optional.empty());
@@ -450,33 +448,32 @@ class AssistantServiceUnitTest {
         order.verify(spyTxOps).execute(any());
     }
 
-    // [STT temporarily disabled]
-    // @Test
-    // void transcribeVoice_usesEnglishErrorMessagesWhenEmptyOrBlank() {
-    //     assertThatThrownBy(() -> assistantService.transcribeVoice(new byte[0], "a.m4a", "audio/m4a", 2))
-    //             .isInstanceOf(BusinessException.class)
-    //             .satisfies(ex -> {
-    //                 BusinessException be = (BusinessException) ex;
-    //                 assertThat(be.getErrorCode()).isEqualTo(ErrorCodeEnum.VALIDATION_ERROR);
-    //                 assertThat(be.getMessage()).isEqualTo(AssistantErrorEnum.AUDIO_FILE_EMPTY.getMessage());
-    //                 assertThat(be.getDetails()).containsEntry(AssistantErrorDetailKeyEnum.REASON.getKey(), "EMPTY_TRANSCRIPT");
-    //             });
-    //
-    //     when(aiProviderRouter.transcribeAudio(any(), any(), any())).thenReturn("   ");
-    //     assertThatThrownBy(() -> assistantService.transcribeVoice(new byte[]{1, 2}, "a.m4a", "audio/m4a", 2))
-    //             .isInstanceOf(BusinessException.class)
-    //             .satisfies(ex -> {
-    //                 BusinessException be = (BusinessException) ex;
-    //                 assertThat(be.getMessage()).isEqualTo(AssistantErrorEnum.EMPTY_TRANSCRIPT.getMessage());
-    //             });
-    //
-    //     DisabledAiProvider disabledProvider = new DisabledAiProvider();
-    //     assertThatThrownBy(() -> disabledProvider.transcribe(new byte[]{1}, "a.m4a", "audio/m4a"))
-    //             .isInstanceOf(BusinessException.class)
-    //             .satisfies(ex -> {
-    //                 BusinessException be = (BusinessException) ex;
-    //                 assertThat(be.getErrorCode()).isEqualTo(ErrorCodeEnum.FEATURE_MAINTENANCE);
-    //                 assertThat(be.getMessage()).isEqualTo(AssistantErrorEnum.STT_PROVIDER_DISABLED.getMessage());
-    //             });
-    // }
+    @Test
+    void transcribeVoice_usesEnglishErrorMessagesWhenEmptyOrBlank() {
+        assertThatThrownBy(() -> assistantService.transcribeVoice(new byte[0], "a.m4a", "audio/m4a", 2))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> {
+                    BusinessException be = (BusinessException) ex;
+                    assertThat(be.getErrorCode()).isEqualTo(ErrorCodeEnum.VALIDATION_ERROR);
+                    assertThat(be.getMessage()).isEqualTo(AssistantErrorEnum.AUDIO_FILE_EMPTY.getMessage());
+                    assertThat(be.getDetails()).containsEntry(AssistantErrorDetailKeyEnum.REASON.getKey(), "EMPTY_TRANSCRIPT");
+                });
+
+        when(aiProviderRouter.transcribeAudio(any(), any(), any())).thenReturn("   ");
+        assertThatThrownBy(() -> assistantService.transcribeVoice(new byte[]{1, 2}, "a.m4a", "audio/m4a", 2))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> {
+                    BusinessException be = (BusinessException) ex;
+                    assertThat(be.getMessage()).isEqualTo(AssistantErrorEnum.EMPTY_TRANSCRIPT.getMessage());
+                });
+
+        DisabledAiProvider disabledProvider = new DisabledAiProvider();
+        assertThatThrownBy(() -> disabledProvider.transcribe(new byte[]{1}, "a.m4a", "audio/m4a"))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> {
+                    BusinessException be = (BusinessException) ex;
+                    assertThat(be.getErrorCode()).isEqualTo(ErrorCodeEnum.FEATURE_MAINTENANCE);
+                    assertThat(be.getMessage()).isEqualTo(AssistantErrorEnum.STT_PROVIDER_DISABLED.getMessage());
+                });
+    }
 }

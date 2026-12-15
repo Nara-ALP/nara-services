@@ -2,20 +2,17 @@ package id.bni.nara.module.assistant.ai;
 
 import id.bni.nara.common.config.AiProviderProperties;
 import id.bni.nara.common.config.PiiRedactionLoggingFilter;
-// [STT temporarily disabled]
-// import id.bni.nara.common.exception.error.BusinessException;
-// import id.bni.nara.module.assistant.model.constants.AssistantErrorEnum;
+import id.bni.nara.common.exception.error.BusinessException;
+import id.bni.nara.module.assistant.model.constants.AssistantErrorEnum;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-// [STT temporarily disabled]
-// import org.springframework.core.io.ByteArrayResource;
-// import org.springframework.http.HttpEntity;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
-// [STT temporarily disabled]
-// import org.springframework.util.LinkedMultiValueMap;
-// import org.springframework.util.MultiValueMap;
+import org.springframework.util.LinkedMultiValueMap;
+import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -31,7 +28,7 @@ import java.util.Optional;
  * to OpenAI, Groq, OpenRouter, or local Ollama/vLLM without code changes.
  */
 @Component
-public class OpenAiCompatibleAiProvider implements LlmNluProvider /* [STT temporarily disabled], VoiceSttProvider */ {
+public class OpenAiCompatibleAiProvider implements LlmNluProvider, VoiceSttProvider {
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiCompatibleAiProvider.class);
 
@@ -78,18 +75,27 @@ public class OpenAiCompatibleAiProvider implements LlmNluProvider /* [STT tempor
                 && props.baseUrl() != null && !props.baseUrl().isBlank();
     }
 
-    // [STT temporarily disabled]
-    // public boolean isSttEnabled() {
-    //     if (props.stt() == null) return isEnabled();
-    //     String sttProv = props.stt().provider() != null ? props.stt().provider() : props.provider();
-    //     String sttKey = (props.stt().apiKey() != null && !props.stt().apiKey().isBlank())
-    //             ? props.stt().apiKey() : props.apiKey();
-    //     String sttUrl = (props.stt().baseUrl() != null && !props.stt().baseUrl().isBlank())
-    //             ? props.stt().baseUrl() : props.baseUrl();
-    //     return "openai-compatible".equalsIgnoreCase(sttProv)
-    //             && sttKey != null && !sttKey.isBlank()
-    //             && sttUrl != null && !sttUrl.isBlank();
-    // }
+    /**
+     * The chat key may only go to the chat host. When STT has its own host (e.g. Groq) it needs its
+     * own key; otherwise the chat provider's key would be sent to another vendor.
+     */
+    private String sttApiKey() {
+        if (props.stt() == null) return props.apiKey();
+        if (props.stt().apiKey() != null && !props.stt().apiKey().isBlank()) return props.stt().apiKey();
+        boolean ownHost = props.stt().baseUrl() != null && !props.stt().baseUrl().isBlank();
+        return ownHost ? null : props.apiKey();
+    }
+
+    public boolean isSttEnabled() {
+        if (props.stt() == null) return isEnabled();
+        String sttProv = props.stt().provider() != null ? props.stt().provider() : props.provider();
+        String sttKey = sttApiKey();
+        String sttUrl = (props.stt().baseUrl() != null && !props.stt().baseUrl().isBlank())
+                ? props.stt().baseUrl() : props.baseUrl();
+        return "openai-compatible".equalsIgnoreCase(sttProv)
+                && sttKey != null && !sttKey.isBlank()
+                && sttUrl != null && !sttUrl.isBlank();
+    }
 
     @Override
     public Optional<ExtractedNluIntent> extractIntent(String message) {
@@ -140,62 +146,60 @@ public class OpenAiCompatibleAiProvider implements LlmNluProvider /* [STT tempor
         }
     }
 
-    // [STT temporarily disabled]
-    // @Override
-    // public String transcribe(byte[] audioBytes, String filename, String contentType) {
-    //     if (!isSttEnabled()) {
-    //         throw AssistantErrorEnum.STT_PROVIDER_UNAVAILABLE.toException();
-    //     }
-    //     try {
-    //         String sttUrl = trimTrailingSlash(
-    //                 (props.stt() != null && props.stt().baseUrl() != null && !props.stt().baseUrl().isBlank())
-    //                         ? props.stt().baseUrl() : props.baseUrl()
-    //         );
-    //         String sttKey = (props.stt() != null && props.stt().apiKey() != null && !props.stt().apiKey().isBlank())
-    //                 ? props.stt().apiKey() : props.apiKey();
-    //         String sttModel = (props.stt() != null && props.stt().model() != null && !props.stt().model().isBlank())
-    //                 ? props.stt().model() : "whisper-1";
-    //
-    //         String safeName = (filename != null && !filename.isBlank()) ? filename : "voice-command.m4a";
-    //         MediaType fileMediaType = (contentType != null && !contentType.isBlank())
-    //                 ? MediaType.parseMediaType(contentType)
-    //                 : MediaType.parseMediaType("audio/m4a");
-    //
-    //         HttpHeaders fileHeaders = new HttpHeaders();
-    //         fileHeaders.setContentType(fileMediaType);
-    //         ByteArrayResource resource = new ByteArrayResource(audioBytes) {
-    //             @Override
-    //             public String getFilename() {
-    //                 return safeName;
-    //             }
-    //         };
-    //
-    //         MultiValueMap<String, Object> multipart = new LinkedMultiValueMap<>();
-    //         multipart.add("file", new HttpEntity<>(resource, fileHeaders));
-    //         multipart.add("model", sttModel);
-    //         multipart.add("language", "id");
-    //
-    //         RestClient client = restClientBuilder.baseUrl(sttUrl).build();
-    //         String rawResponse = client.post()
-    //                 .uri("/audio/transcriptions")
-    //                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + sttKey.trim())
-    //                 .contentType(MediaType.MULTIPART_FORM_DATA)
-    //                 .body(multipart)
-    //                 .retrieve()
-    //                 .body(String.class);
-    //
-    //         if (rawResponse == null || rawResponse.isBlank()) {
-    //             return "";
-    //         }
-    //         JsonNode root = objectMapper.readTree(rawResponse);
-    //         return root.path("text").asString("").trim();
-    //     } catch (BusinessException ex) {
-    //         throw ex;
-    //     } catch (Exception ex) {
-    //         log.warn("OpenAI-compatible STT call failed: {}", ex.getMessage());
-    //         throw AssistantErrorEnum.STT_TRANSCRIPTION_FAILED.toException();
-    //     }
-    // }
+    @Override
+    public String transcribe(byte[] audioBytes, String filename, String contentType) {
+        if (!isSttEnabled()) {
+            throw AssistantErrorEnum.STT_PROVIDER_UNAVAILABLE.toException();
+        }
+        try {
+            String sttUrl = trimTrailingSlash(
+                    (props.stt() != null && props.stt().baseUrl() != null && !props.stt().baseUrl().isBlank())
+                            ? props.stt().baseUrl() : props.baseUrl()
+            );
+            String sttKey = sttApiKey();
+            String sttModel = (props.stt() != null && props.stt().model() != null && !props.stt().model().isBlank())
+                    ? props.stt().model() : "whisper-1";
+
+            String safeName = (filename != null && !filename.isBlank()) ? filename : "voice-command.m4a";
+            MediaType fileMediaType = (contentType != null && !contentType.isBlank())
+                    ? MediaType.parseMediaType(contentType)
+                    : MediaType.parseMediaType("audio/m4a");
+
+            HttpHeaders fileHeaders = new HttpHeaders();
+            fileHeaders.setContentType(fileMediaType);
+            ByteArrayResource resource = new ByteArrayResource(audioBytes) {
+                @Override
+                public String getFilename() {
+                    return safeName;
+                }
+            };
+
+            MultiValueMap<String, Object> multipart = new LinkedMultiValueMap<>();
+            multipart.add("file", new HttpEntity<>(resource, fileHeaders));
+            multipart.add("model", sttModel);
+            multipart.add("language", "id");
+
+            RestClient client = restClientBuilder.baseUrl(sttUrl).build();
+            String rawResponse = client.post()
+                    .uri("/audio/transcriptions")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + sttKey.trim())
+                    .contentType(MediaType.MULTIPART_FORM_DATA)
+                    .body(multipart)
+                    .retrieve()
+                    .body(String.class);
+
+            if (rawResponse == null || rawResponse.isBlank()) {
+                return "";
+            }
+            JsonNode root = objectMapper.readTree(rawResponse);
+            return root.path("text").asString("").trim();
+        } catch (BusinessException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            log.warn("OpenAI-compatible STT call failed: {}", ex.getMessage());
+            throw AssistantErrorEnum.STT_TRANSCRIPTION_FAILED.toException();
+        }
+    }
 
     private static String trimTrailingSlash(String url) {
         return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;

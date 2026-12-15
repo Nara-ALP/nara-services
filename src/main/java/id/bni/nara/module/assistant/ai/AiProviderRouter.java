@@ -76,27 +76,25 @@ public class AiProviderRouter {
         return onnxLocal == null ? NluRoutingMode.OFF : onnxLocal.routingMode();
     }
 
-    // [STT temporarily disabled]
-    // public VoiceSttProvider activeSttProvider() {
-    //     String p = (props.stt() != null && props.stt().provider() != null && !props.stt().provider().isBlank())
-    //             ? props.stt().provider().trim().toLowerCase()
-    //             : (props.provider() == null ? "disabled" : props.provider().trim().toLowerCase());
-    //     return switch (p) {
-    //         case "onnx-local" -> openAiCompatible.isSttEnabled()
-    //                 ? openAiCompatible
-    //                 : (geminiNative.isSttEnabled() ? geminiNative : disabled);
-    //         case "openai-compatible" -> openAiCompatible.isSttEnabled() ? openAiCompatible : disabled;
-    //         case "gemini" -> geminiNative.isSttEnabled() ? geminiNative : disabled;
-    //         default -> disabled;
-    //     };
-    // }
+    public VoiceSttProvider activeSttProvider() {
+        String p = (props.stt() != null && props.stt().provider() != null && !props.stt().provider().isBlank())
+                ? props.stt().provider().trim().toLowerCase()
+                : (props.provider() == null ? "disabled" : props.provider().trim().toLowerCase());
+        return switch (p) {
+            case "onnx-local" -> openAiCompatible.isSttEnabled()
+                    ? openAiCompatible
+                    : (geminiNative.isSttEnabled() ? geminiNative : disabled);
+            case "openai-compatible" -> openAiCompatible.isSttEnabled() ? openAiCompatible : disabled;
+            case "gemini" -> geminiNative.isSttEnabled() ? geminiNative : disabled;
+            default -> disabled;
+        };
+    }
 
     public Optional<ExtractedNluIntent> extractFallbackIntent(String message) {
         return activeLlmProvider().extractIntent(message);
     }
 
-    // [STT temporarily disabled]
-    // public String transcribeAudio(byte[] audioBytes, String filename, String contentType) {
-    //     return activeSttProvider().transcribe(audioBytes, filename, contentType);
-    // }
+    public String transcribeAudio(byte[] audioBytes, String filename, String contentType) {
+        return activeSttProvider().transcribe(audioBytes, filename, contentType);
+    }
 }
