@@ -1498,8 +1498,8 @@ flowchart LR
 | `nara.ai.onnx.max-length` | `NARA_AI_ONNX_MAX_LENGTH` | 64 |
 | `nara.ai.onnx.routing-mode` | `NARA_AI_ONNX_ROUTING_MODE` | `shadow` (`off` \| `enforce`) |
 | `nara.ai.stt.provider` | `NARA_AI_STT_PROVIDER` | `openai-compatible` |
-| `nara.ai.stt.base-url` / `api-key` | `NARA_AI_STT_BASE_URL` / `NARA_AI_STT_API_KEY` | fallback ke `NARA_AI_*` |
-| `nara.ai.stt.model` | `NARA_AI_STT_MODEL` | `whisper-1` |
+| `nara.ai.stt.base-url` / `api-key` | `NARA_AI_STT_BASE_URL` / `NARA_AI_STT_API_KEY` | `https://api.groq.com/openai/v1` (Groq Whisper, free tier) / wajib diisi sendiri; key chat hanya dipakai jika base-url STT dikosongkan (host sama dengan chat) |
+| `nara.ai.stt.model` | `NARA_AI_STT_MODEL` | `whisper-large-v3-turbo` |
 
 **Pengaturan lain di `application.yml`**
 

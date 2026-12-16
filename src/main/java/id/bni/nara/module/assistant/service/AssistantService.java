@@ -1,11 +1,10 @@
 package id.bni.nara.module.assistant.service;
 
 import id.bni.nara.common.util.CryptoHashUtil;
-// [STT temporarily disabled]
-// import id.bni.nara.module.assistant.ai.AiProviderRouter;
-// import id.bni.nara.module.assistant.model.constants.AssistantChannelEnum;
-// import id.bni.nara.module.assistant.model.constants.AssistantErrorDetailKeyEnum;
-// import id.bni.nara.module.assistant.model.constants.AssistantErrorEnum;
+import id.bni.nara.module.assistant.ai.AiProviderRouter;
+import id.bni.nara.module.assistant.model.constants.AssistantChannelEnum;
+import id.bni.nara.module.assistant.model.constants.AssistantErrorDetailKeyEnum;
+import id.bni.nara.module.assistant.model.constants.AssistantErrorEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantIdPrefixEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantIntentTypeEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantReplyMessageEnum;
@@ -14,15 +13,15 @@ import id.bni.nara.module.assistant.model.dto.request.AssistantChatRequest;
 import id.bni.nara.module.assistant.model.dto.request.AssistantTopupBillExecuteRequest;
 import id.bni.nara.module.assistant.model.dto.response.AssistantChatResponse;
 import id.bni.nara.module.assistant.model.dto.response.AssistantPayload;
-// [STT temporarily disabled]
-// import id.bni.nara.module.assistant.model.dto.response.AssistantVoiceResponse;
-// import id.bni.nara.module.assistant.model.dto.response.AssistantVoiceTranscribeResponse;
+import id.bni.nara.module.assistant.model.dto.response.AssistantVoiceResponse;
+import id.bni.nara.module.assistant.model.dto.response.AssistantVoiceTranscribeResponse;
 import id.bni.nara.module.transfers.model.dto.response.TransferReceiptDataDto;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionOperations;
 
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 
@@ -38,6 +37,7 @@ public class AssistantService {
     private final AssistantAnalyticsService assistantAnalyticsService;
     private final AssistantIntentLogService assistantIntentLogService;
     private final TransactionOperations transactionOperations;
+    private final AiProviderRouter aiProviderRouter;
 
     /**
      * Resolves NLU intent outside any DB transaction so local/cloud AI calls never hold Hikari
@@ -80,44 +80,43 @@ public class AssistantService {
         return response;
     }
 
-    // [STT temporarily disabled]
-    // @Transactional
-    // public AssistantVoiceTranscribeResponse transcribeVoice(
-    //         byte[] audioBytes,
-    //         String filename,
-    //         String contentType,
-    //         Integer durationSec
-    // ) {
-    //     if (audioBytes == null || audioBytes.length == 0) {
-    //         throw AssistantErrorEnum.AUDIO_FILE_EMPTY.toException(
-    //                 Map.of(AssistantErrorDetailKeyEnum.REASON.getKey(), "EMPTY_TRANSCRIPT"));
-    //     }
-    //     String transcript = aiProviderRouter.transcribeAudio(audioBytes, filename, contentType);
-    //     if (transcript == null || transcript.isBlank()) {
-    //         throw AssistantErrorEnum.EMPTY_TRANSCRIPT.toException(
-    //                 Map.of(AssistantErrorDetailKeyEnum.REASON.getKey(), "EMPTY_TRANSCRIPT"));
-    //     }
-    //     return new AssistantVoiceTranscribeResponse(transcript.trim(), durationSec);
-    // }
-    //
-    // @Transactional
-    // public AssistantVoiceResponse processVoiceOneStep(
-    //         String userId,
-    //         String sessionId,
-    //         byte[] audioBytes,
-    //         String filename,
-    //         String contentType,
-    //         Integer durationSec,
-    //         String preferredSourceAccountId
-    // ) {
-    //     AssistantVoiceTranscribeResponse transcribed = transcribeVoice(audioBytes, filename, contentType, durationSec);
-    //     AssistantChatResponse chatResponse = chat(
-    //             userId,
-    //             new AssistantChatRequest(sessionId, transcribed.transcript(), preferredSourceAccountId, null, null),
-    //             AssistantChannelEnum.VOICE.name()
-    //     );
-    //     return new AssistantVoiceResponse(transcribed.transcript(), chatResponse);
-    // }
+    @Transactional
+    public AssistantVoiceTranscribeResponse transcribeVoice(
+            byte[] audioBytes,
+            String filename,
+            String contentType,
+            Integer durationSec
+    ) {
+        if (audioBytes == null || audioBytes.length == 0) {
+            throw AssistantErrorEnum.AUDIO_FILE_EMPTY.toException(
+                    Map.of(AssistantErrorDetailKeyEnum.REASON.getKey(), "EMPTY_TRANSCRIPT"));
+        }
+        String transcript = aiProviderRouter.transcribeAudio(audioBytes, filename, contentType);
+        if (transcript == null || transcript.isBlank()) {
+            throw AssistantErrorEnum.EMPTY_TRANSCRIPT.toException(
+                    Map.of(AssistantErrorDetailKeyEnum.REASON.getKey(), "EMPTY_TRANSCRIPT"));
+        }
+        return new AssistantVoiceTranscribeResponse(transcript.trim(), durationSec);
+    }
+
+    @Transactional
+    public AssistantVoiceResponse processVoiceOneStep(
+            String userId,
+            String sessionId,
+            byte[] audioBytes,
+            String filename,
+            String contentType,
+            Integer durationSec,
+            String preferredSourceAccountId
+    ) {
+        AssistantVoiceTranscribeResponse transcribed = transcribeVoice(audioBytes, filename, contentType, durationSec);
+        AssistantChatResponse chatResponse = chat(
+                userId,
+                new AssistantChatRequest(sessionId, transcribed.transcript(), preferredSourceAccountId, null, null),
+                AssistantChannelEnum.VOICE.name()
+        );
+        return new AssistantVoiceResponse(transcribed.transcript(), chatResponse);
+    }
 
     @Transactional
     public TransferReceiptDataDto executeTopupBill(

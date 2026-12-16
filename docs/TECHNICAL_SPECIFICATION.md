@@ -1844,7 +1844,7 @@ Daftar lengkap variabel lingkungan ada di Lampiran C. Ringkasan kelompok:
 | Keamanan | `NARA_JWT_SECRET`, `NARA_JWT_ACCESS_EXP_SECONDS`, `NARA_JWT_REFRESH_EXP_DAYS`, `NARA_CORS_ALLOWED_ORIGINS` | Secret: `NARA_JWT_SECRET` |
 | Biaya | `NARA_EWALLET_ADMIN_FEE` | Biaya transfer ada di tabel `TRANSFER_METHODS` |
 | AI NLU | `NARA_AI_PROVIDER`, `NARA_AI_BASE_URL`, `NARA_AI_API_KEY`, `NARA_AI_CHAT_MODEL`, `NARA_AI_TIMEOUT_MS`, `NARA_AI_CLOUD_FALLBACK_ENABLED`, `NARA_AI_ONNX_*` | Secret: `NARA_AI_API_KEY` |
-| AI STT | `NARA_AI_STT_PROVIDER`, `NARA_AI_STT_BASE_URL`, `NARA_AI_STT_API_KEY`, `NARA_AI_STT_MODEL` | Default mewarisi nilai NLU |
+| AI STT | `NARA_AI_STT_PROVIDER`, `NARA_AI_STT_BASE_URL`, `NARA_AI_STT_API_KEY`, `NARA_AI_STT_MODEL` | Default Groq Whisper (`https://api.groq.com/openai/v1`, `whisper-large-v3-turbo`); key STT wajib diisi sendiri, key NLU hanya diwarisi bila host STT sama dengan host NLU |
 
 ### 11.6 Strategi rilis
 

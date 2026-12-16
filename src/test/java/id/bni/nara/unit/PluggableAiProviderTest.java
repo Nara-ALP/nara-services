@@ -53,16 +53,15 @@ class PluggableAiProviderTest {
                 os.write(bytes);
             }
         });
-        // [STT temporarily disabled]
-        // server.createContext("/v1/audio/transcriptions", exchange -> {
-        //     String resp = "{\"text\":\"Transfer ke Siti dua ratus lima puluh ribu\"}";
-        //     byte[] bytes = resp.getBytes(StandardCharsets.UTF_8);
-        //     exchange.getResponseHeaders().add("Content-Type", "application/json");
-        //     exchange.sendResponseHeaders(200, bytes.length);
-        //     try (OutputStream os = exchange.getResponseBody()) {
-        //         os.write(bytes);
-        //     }
-        // });
+        server.createContext("/v1/audio/transcriptions", exchange -> {
+            String resp = "{\"text\":\"Transfer ke Siti dua ratus lima puluh ribu\"}";
+            byte[] bytes = resp.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
         server.start();
 
         String baseUrl = "http://localhost:" + server.getAddress().getPort() + "/v1";
@@ -83,9 +82,8 @@ class PluggableAiProviderTest {
         assertThat(extracted.get().recipientAlias()).isEqualTo("Siti");
         assertThat(extracted.get().amount()).isEqualTo(250_000L);
 
-        // [STT temporarily disabled]
-        // String transcript = router.transcribeAudio(new byte[]{1, 2, 3, 4}, "cmd.m4a", "audio/m4a");
-        // assertThat(transcript).isEqualTo("Transfer ke Siti dua ratus lima puluh ribu");
+        String transcript = router.transcribeAudio(new byte[]{1, 2, 3, 4}, "cmd.m4a", "audio/m4a");
+        assertThat(transcript).isEqualTo("Transfer ke Siti dua ratus lima puluh ribu");
 
         // Verify zero-code swap to disabled when key is absent
         AiProviderProperties offProps = new AiProviderProperties(
@@ -99,6 +97,20 @@ class PluggableAiProviderTest {
         );
         assertThat(offRouter.activeLlmProvider().providerId()).isEqualTo("disabled");
         assertThat(offRouter.extractFallbackIntent("test")).isEmpty();
+
+        // STT on its own host (e.g. Groq) without its own key stays off: the chat key never leaves the chat host
+        AiProviderProperties foreignSttProps = new AiProviderProperties(
+                "openai-compatible", baseUrl, "sk-test-sumopod", "gpt-4o-mini", 5000,
+                new AiProviderProperties.SttProperties("openai-compatible", "https://api.groq.com/openai/v1", "", "whisper-large-v3-turbo")
+        );
+        assertThat(new OpenAiCompatibleAiProvider(RestClient.builder(), objectMapper, foreignSttProps).isSttEnabled()).isFalse();
+
+        // Same host as chat: inheriting the chat key is fine
+        AiProviderProperties sameHostProps = new AiProviderProperties(
+                "openai-compatible", baseUrl, "sk-test-sumopod", "gpt-4o-mini", 5000,
+                new AiProviderProperties.SttProperties("openai-compatible", "", "", "whisper-1")
+        );
+        assertThat(new OpenAiCompatibleAiProvider(RestClient.builder(), objectMapper, sameHostProps).isSttEnabled()).isTrue();
     }
 
     @Test
