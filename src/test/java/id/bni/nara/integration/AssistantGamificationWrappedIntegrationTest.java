@@ -17,6 +17,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Comparator;
+import java.time.YearMonth;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -96,16 +97,30 @@ class AssistantGamificationWrappedIntegrationTest {
      * top-ups to this month; the expectation is derived from the data rather than hardcoded to one category.
      */
     private Map<String, Double> qualifyingAnomalyPctByCategory(String period) {
+        // Baseline = monthly average over the previous 4 months of ledger history (months with any spend);
+        // the stored CATEGORY_MONTHLY_BASELINES row only fills categories without history.
+        YearMonth ym = YearMonth.parse(period);
+        String from = ym.minusMonths(4).toString();
+        String to = ym.minusMonths(1).toString();
         Map<String, Double> pctByCategory = new HashMap<>();
         jdbcTemplate.query("""
                 SELECT c.category_code,
-                       ROUND((c.curr_amt - b.baseline_avg_amount) * 100 / b.baseline_avg_amount, 1) AS pct
+                       ROUND((c.curr_amt - COALESCE(h.avg_amt, b.baseline_avg_amount)) * 100
+                             / COALESCE(h.avg_amt, b.baseline_avg_amount), 1) AS pct
                 FROM (SELECT category_code, SUM(amount) AS curr_amt
                       FROM v_all_transactions
                       WHERE user_id = 'usr_01' AND period_ym = ? AND entry_type = 'DEBIT'
                       GROUP BY category_code) c
-                JOIN CATEGORY_MONTHLY_BASELINES b
-                  ON b.user_id = 'usr_01' AND b.category_code = c.category_code AND b.baseline_avg_amount > 0
+                LEFT JOIN (SELECT category_code,
+                                  ROUND(SUM(amount) / (SELECT COUNT(DISTINCT period_ym) FROM v_all_transactions
+                                                       WHERE user_id = 'usr_01' AND entry_type = 'DEBIT'
+                                                         AND period_ym BETWEEN ? AND ?), 0) AS avg_amt
+                           FROM v_all_transactions
+                           WHERE user_id = 'usr_01' AND entry_type = 'DEBIT' AND period_ym BETWEEN ? AND ?
+                           GROUP BY category_code) h ON h.category_code = c.category_code
+                LEFT JOIN CATEGORY_MONTHLY_BASELINES b
+                  ON b.user_id = 'usr_01' AND b.category_code = c.category_code
+                WHERE COALESCE(h.avg_amt, b.baseline_avg_amount) > 0
                 """,
                 rs -> {
                     double pct = rs.getBigDecimal("pct").doubleValue();
@@ -113,7 +128,7 @@ class AssistantGamificationWrappedIntegrationTest {
                         pctByCategory.put(rs.getString("category_code"), pct);
                     }
                 },
-                period);
+                period, from, to, from, to);
         return pctByCategory;
     }
 

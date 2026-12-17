@@ -55,6 +55,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import id.bni.nara.common.util.WibTimeUtil;
+import java.time.YearMonth;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -358,6 +360,35 @@ class AssistantTransferAndAnalyticsUnitTest {
         assertThat(payload.anomalies()).hasSize(1);
         assertThat(payload.anomalies().getFirst().categoryCode()).isEqualTo("FOOD_BEVERAGE");
         assertThat(payload.anomalies().getFirst().increasePercentage()).isEqualTo(33.3);
+    }
+
+    @Test
+    void handleSpendingAnomaly_usesLedgerHistoryForUsersWithoutStoredBaseline() {
+        when(privacyService.isAnomalyAllowed("usr_02")).thenReturn(true);
+        List<CategorySpendTotalProjection> thisMonth =
+                List.of(mockSpend("FOOD_BEVERAGE", 600_000L), mockSpend("TRANSPORT", 110_000L));
+        List<CategorySpendTotalProjection> usualMonth =
+                List.of(mockSpend("FOOD_BEVERAGE", 400_000L), mockSpend("TRANSPORT", 100_000L));
+        when(accountLedgerEntryRepository.findCategorySpendTotalsByPeriod(
+                eq("usr_02"), anyString(), eq(LedgerEntryTypeEnum.DEBIT.name())
+        )).thenReturn(thisMonth);
+        YearMonth now = YearMonth.parse(WibTimeUtil.currentPeriodYm());
+        when(accountLedgerEntryRepository.findCategoryMonthlyAverageBetween(
+                "usr_02", now.minusMonths(4).toString(), now.minusMonths(1).toString(), LedgerEntryTypeEnum.DEBIT.name()
+        )).thenReturn(usualMonth);
+        // Stored row exists but the live ledger average wins for that category
+        when(categoryMonthlyBaselineRepository.findByUserId("usr_02")).thenReturn(List.of(
+                CategoryMonthlyBaseline.builder().id("b").userId("usr_02").categoryCode("FOOD_BEVERAGE")
+                        .baselineAvgAmount(BigDecimal.valueOf(9_000_000L)).build()));
+        when(gamificationService.loadQuests("usr_02")).thenReturn(List.of());
+
+        AssistantSpendingAnomalyPayload payload = (AssistantSpendingAnomalyPayload)
+                assistantAnalyticsService.handleSpendingAnomaly("usr_02", "intent_anom2").payload();
+
+        // FOOD +50% is flagged, TRANSPORT +10% is below the 20% threshold
+        assertThat(payload.anomalies()).hasSize(1);
+        assertThat(payload.anomalies().getFirst().categoryCode()).isEqualTo("FOOD_BEVERAGE");
+        assertThat(payload.anomalies().getFirst().increasePercentage()).isEqualTo(50.0);
     }
 
     @Test
