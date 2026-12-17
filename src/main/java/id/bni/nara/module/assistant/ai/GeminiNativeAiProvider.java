@@ -1,8 +1,9 @@
 package id.bni.nara.module.assistant.ai;
 
 import id.bni.nara.common.config.AiProviderProperties;
-import id.bni.nara.common.constants.ErrorCodeEnum;
+import id.bni.nara.common.config.PiiRedactionLoggingFilter;
 import id.bni.nara.common.exception.error.BusinessException;
+import id.bni.nara.module.assistant.model.constants.AssistantErrorEnum;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
@@ -67,7 +68,8 @@ public class GeminiNativeAiProvider implements LlmNluProvider, VoiceSttProvider 
     }
 
     @Override
-    public Optional<ExtractedNluIntent> extractIntent(String sanitizedMessage) {
+    public Optional<ExtractedNluIntent> extractIntent(String message) {
+        String sanitizedMessage = PiiRedactionLoggingFilter.redact(message);
         if (!isEnabled() || sanitizedMessage == null || sanitizedMessage.isBlank()) {
             return Optional.empty();
         }
@@ -89,7 +91,8 @@ public class GeminiNativeAiProvider implements LlmNluProvider, VoiceSttProvider 
 
             RestClient client = restClientBuilder.baseUrl(baseUrl).build();
             String raw = client.post()
-                    .uri("/models/{model}:generateContent?key={key}", model, props.apiKey().trim())
+                    .uri("/models/{model}:generateContent", model)
+                    .header("x-goog-api-key", props.apiKey().trim())
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(payload)
                     .retrieve()
@@ -109,7 +112,7 @@ public class GeminiNativeAiProvider implements LlmNluProvider, VoiceSttProvider 
     @Override
     public String transcribe(byte[] audioBytes, String filename, String contentType) {
         if (!isSttEnabled()) {
-            throw new BusinessException(ErrorCodeEnum.FEATURE_MAINTENANCE, "Layanan STT Gemini belum dikonfigurasi.");
+            throw AssistantErrorEnum.STT_PROVIDER_UNAVAILABLE.toException();
         }
         try {
             String baseUrl = resolveBaseUrl(
@@ -135,7 +138,8 @@ public class GeminiNativeAiProvider implements LlmNluProvider, VoiceSttProvider 
 
             RestClient client = restClientBuilder.baseUrl(baseUrl).build();
             String raw = client.post()
-                    .uri("/models/{model}:generateContent?key={key}", model, key.trim())
+                    .uri("/models/{model}:generateContent", model)
+                    .header("x-goog-api-key", key.trim())
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(payload)
                     .retrieve()
@@ -148,7 +152,7 @@ public class GeminiNativeAiProvider implements LlmNluProvider, VoiceSttProvider 
             throw ex;
         } catch (Exception ex) {
             log.warn("Gemini STT call failed: {}", ex.getMessage());
-            throw new BusinessException(ErrorCodeEnum.VALIDATION_ERROR, "Gagal mentranskripsi suara via Gemini.");
+            throw AssistantErrorEnum.STT_TRANSCRIPTION_FAILED.toException();
         }
     }
 

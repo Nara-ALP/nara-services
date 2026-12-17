@@ -1,8 +1,9 @@
 package id.bni.nara.module.assistant.ai;
 
 import id.bni.nara.common.config.AiProviderProperties;
-import id.bni.nara.common.constants.ErrorCodeEnum;
+import id.bni.nara.common.config.PiiRedactionLoggingFilter;
 import id.bni.nara.common.exception.error.BusinessException;
+import id.bni.nara.module.assistant.model.constants.AssistantErrorEnum;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.ByteArrayResource;
@@ -74,11 +75,21 @@ public class OpenAiCompatibleAiProvider implements LlmNluProvider, VoiceSttProvi
                 && props.baseUrl() != null && !props.baseUrl().isBlank();
     }
 
+    /**
+     * The chat key may only go to the chat host. When STT has its own host (e.g. Groq) it needs its
+     * own key; otherwise the chat provider's key would be sent to another vendor.
+     */
+    private String sttApiKey() {
+        if (props.stt() == null) return props.apiKey();
+        if (props.stt().apiKey() != null && !props.stt().apiKey().isBlank()) return props.stt().apiKey();
+        boolean ownHost = props.stt().baseUrl() != null && !props.stt().baseUrl().isBlank();
+        return ownHost ? null : props.apiKey();
+    }
+
     public boolean isSttEnabled() {
         if (props.stt() == null) return isEnabled();
         String sttProv = props.stt().provider() != null ? props.stt().provider() : props.provider();
-        String sttKey = (props.stt().apiKey() != null && !props.stt().apiKey().isBlank())
-                ? props.stt().apiKey() : props.apiKey();
+        String sttKey = sttApiKey();
         String sttUrl = (props.stt().baseUrl() != null && !props.stt().baseUrl().isBlank())
                 ? props.stt().baseUrl() : props.baseUrl();
         return "openai-compatible".equalsIgnoreCase(sttProv)
@@ -87,7 +98,8 @@ public class OpenAiCompatibleAiProvider implements LlmNluProvider, VoiceSttProvi
     }
 
     @Override
-    public Optional<ExtractedNluIntent> extractIntent(String sanitizedMessage) {
+    public Optional<ExtractedNluIntent> extractIntent(String message) {
+        String sanitizedMessage = PiiRedactionLoggingFilter.redact(message);
         if (!isEnabled() || sanitizedMessage == null || sanitizedMessage.isBlank()) {
             return Optional.empty();
         }
@@ -137,16 +149,14 @@ public class OpenAiCompatibleAiProvider implements LlmNluProvider, VoiceSttProvi
     @Override
     public String transcribe(byte[] audioBytes, String filename, String contentType) {
         if (!isSttEnabled()) {
-            throw new BusinessException(ErrorCodeEnum.FEATURE_MAINTENANCE,
-                    "Layanan transkripsi suara belum dikonfigurasi. Isi NARA_AI_API_KEY atau ketik perintah langsung di chat.");
+            throw AssistantErrorEnum.STT_PROVIDER_UNAVAILABLE.toException();
         }
         try {
             String sttUrl = trimTrailingSlash(
                     (props.stt() != null && props.stt().baseUrl() != null && !props.stt().baseUrl().isBlank())
                             ? props.stt().baseUrl() : props.baseUrl()
             );
-            String sttKey = (props.stt() != null && props.stt().apiKey() != null && !props.stt().apiKey().isBlank())
-                    ? props.stt().apiKey() : props.apiKey();
+            String sttKey = sttApiKey();
             String sttModel = (props.stt() != null && props.stt().model() != null && !props.stt().model().isBlank())
                     ? props.stt().model() : "whisper-1";
 
@@ -187,8 +197,7 @@ public class OpenAiCompatibleAiProvider implements LlmNluProvider, VoiceSttProvi
             throw ex;
         } catch (Exception ex) {
             log.warn("OpenAI-compatible STT call failed: {}", ex.getMessage());
-            throw new BusinessException(ErrorCodeEnum.VALIDATION_ERROR,
-                    "Gagal memproses rekaman suara. Coba rekam ulang atau ketik perintah di chat.");
+            throw AssistantErrorEnum.STT_TRANSCRIPTION_FAILED.toException();
         }
     }
 

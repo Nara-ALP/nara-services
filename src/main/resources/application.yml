@@ -5,6 +5,10 @@ server:
 spring:
   application:
     name: nara-backend
+  config:
+    # Local dev: read nara-services/.env (KEY=VALUE, no quotes) when run from the IDE or ./mvnw.
+    # Missing file is ignored; real environment variables still win (server/Docker).
+    import: optional:file:.env[.properties]
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:dev}
   datasource:
@@ -55,6 +59,9 @@ nara:
     cors-allowed-origins: ${NARA_CORS_ALLOWED_ORIGINS:http://localhost:8081,http://localhost:5173,http://127.0.0.1:8081}
   fees:
     ewallet-topup: ${NARA_EWALLET_ADMIN_FEE:1500}
+  privacy:
+    # true = consent "allow_wrapped_analytics" di AI Privacy Vault memblokir Wrapped (403).
+    wrapped-consent-gate: ${NARA_WRAPPED_CONSENT_GATE:false}
   ai:
     # Pilihan: onnx-local | openai-compatible | gemini | disabled
     provider: ${NARA_AI_PROVIDER:onnx-local}
@@ -72,6 +79,7 @@ nara:
       routing-mode: ${NARA_AI_ONNX_ROUTING_MODE:shadow}
     stt:
       provider: ${NARA_AI_STT_PROVIDER:openai-compatible}
-      base-url: ${NARA_AI_STT_BASE_URL:${NARA_AI_BASE_URL:https://ai.sumopod.com/v1}}
-      api-key: ${NARA_AI_STT_API_KEY:${NARA_AI_API_KEY:}}
-      model: ${NARA_AI_STT_MODEL:whisper-1}
+      # Groq hosts Whisper behind an OpenAI-compatible /audio/transcriptions (free tier for demo)
+      base-url: ${NARA_AI_STT_BASE_URL:https://api.groq.com/openai/v1}
+      api-key: ${NARA_AI_STT_API_KEY:}
+      model: ${NARA_AI_STT_MODEL:whisper-large-v3-turbo}
