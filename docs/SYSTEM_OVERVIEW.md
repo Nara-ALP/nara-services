@@ -947,7 +947,7 @@ Jika STT disabled, response-nya 503 NARA-5001 ("ketik perintah di chat").
 
 **`SPENDING_ANOMALY`**
 1. Cek `PrivacyService.isAnomalyAllowed`. Jika opt-out: `GENERAL_HELP`.
-2. Debit bulan berjalan per kategori dibandingkan dengan `CATEGORY_MONTHLY_BASELINES.baseline_avg_amount`.
+2. Debit bulan berjalan per kategori dibandingkan dengan baseline: rata-rata debit bulanan kategori itu selama 4 bulan sebelumnya dari `v_all_transactions` (dibagi jumlah bulan yang ada transaksinya). `CATEGORY_MONTHLY_BASELINES.baseline_avg_amount` hanya dipakai untuk kategori yang belum punya riwayat.
 3. Kategori yang naik **≥ 20%** ditandai; diambil top 3.
 4. Ditambah maksimal 2 quest yang belum diklaim (`GamificationService.loadQuests`) sebagai saran aksi.
 

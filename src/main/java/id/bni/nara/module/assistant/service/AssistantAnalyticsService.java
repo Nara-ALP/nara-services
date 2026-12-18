@@ -13,7 +13,6 @@ import id.bni.nara.module.assistant.model.dto.response.AssistantMutationQueryPay
 import id.bni.nara.module.assistant.model.dto.response.AssistantQuestProgressPayload;
 import id.bni.nara.module.assistant.model.dto.response.AssistantSpendingAnomalyPayload;
 import id.bni.nara.module.assistant.model.dto.response.SpendingAnomalyItemDto;
-import id.bni.nara.module.assistant.model.entity.CategoryMonthlyBaseline;
 import id.bni.nara.module.assistant.parser.Tier0IndonesianParser.ParsedMutationCriteria;
 import id.bni.nara.module.assistant.repository.CategoryMonthlyBaselineRepository;
 import id.bni.nara.module.gamification.model.dto.response.BadgeItemDto;
@@ -33,17 +32,19 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.YearMonth;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 public class AssistantAnalyticsService {
 
     private static final BigDecimal PERCENT_MULTIPLIER = BigDecimal.valueOf(100);
+    private static final int BASELINE_WINDOW_MONTHS = 4;
     private static final int PERCENTAGE_SCALE = 1;
 
     private final AccountLedgerEntryRepository accountLedgerEntryRepository;
@@ -120,7 +121,7 @@ public class AssistantAnalyticsService {
                         userId, period, LedgerEntryTypeEnum.DEBIT.name()
                 );
 
-        Map<String, Long> baselinesByCategory = loadBaselinesByCategory(userId);
+        Map<String, Long> baselinesByCategory = loadBaselinesByCategory(userId, period);
         long totalCurrentSpend = sumCurrentPeriodSpend(currentPeriodSpends);
         long totalBaselineSpend = baselinesByCategory.values().stream().mapToLong(Long::longValue).sum();
 
@@ -192,13 +193,26 @@ public class AssistantAnalyticsService {
                 .sum();
     }
 
-    private Map<String, Long> loadBaselinesByCategory(String userId) {
-        return categoryMonthlyBaselineRepository.findByUserId(userId).stream()
-                .collect(Collectors.toMap(
-                        CategoryMonthlyBaseline::getCategoryCode,
-                        baseline -> baseline.getBaselineAvgAmount().longValue(),
-                        (firstValue, secondValue) -> firstValue
-                ));
+    /**
+     * Baseline = average monthly spend over the previous BASELINE_WINDOW_MONTHS months, computed live from the
+     * ledger so it works for every user. Stored CATEGORY_MONTHLY_BASELINES rows only fill categories without history.
+     */
+    private Map<String, Long> loadBaselinesByCategory(String userId, String period) {
+        YearMonth current = YearMonth.parse(period);
+        Map<String, Long> baselines = new HashMap<>();
+        accountLedgerEntryRepository.findCategoryMonthlyAverageBetween(
+                userId,
+                current.minusMonths(BASELINE_WINDOW_MONTHS).toString(),
+                current.minusMonths(1).toString(),
+                LedgerEntryTypeEnum.DEBIT.name()
+        ).forEach(avg -> {
+            if (avg.getCurrentAmount() != null) {
+                baselines.put(avg.getCategoryCode(), avg.getCurrentAmount().longValue());
+            }
+        });
+        categoryMonthlyBaselineRepository.findByUserId(userId).forEach(stored ->
+                baselines.putIfAbsent(stored.getCategoryCode(), stored.getBaselineAvgAmount().longValue()));
+        return baselines;
     }
 
     private List<SpendingAnomalyItemDto> detectCategoryAnomalies(

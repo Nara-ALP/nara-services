@@ -104,6 +104,33 @@ public interface AccountLedgerEntryRepository extends JpaRepository<AccountLedge
             @Param("entryType") String entryType
     );
 
+    /**
+     * "Usual" monthly spend per category: total over [fromPeriod, toPeriod] divided by the number of months
+     * in that window where the user had any spend (so a new user is not compared against empty months).
+     * Reuses the currentAmount alias of CategorySpendTotalProjection for the average.
+     */
+    @Query(value = """
+            SELECT category_code AS categoryCode,
+                   ROUND(SUM(amount) / (
+                       SELECT COUNT(DISTINCT m.period_ym)
+                       FROM v_all_transactions m
+                       WHERE m.user_id = :userId
+                         AND m.entry_type = :entryType
+                         AND m.period_ym BETWEEN :fromPeriod AND :toPeriod
+                   ), 0) AS currentAmount
+            FROM v_all_transactions
+            WHERE user_id = :userId
+              AND entry_type = :entryType
+              AND period_ym BETWEEN :fromPeriod AND :toPeriod
+            GROUP BY category_code
+            """, nativeQuery = true)
+    List<CategorySpendTotalProjection> findCategoryMonthlyAverageBetween(
+            @Param("userId") String userId,
+            @Param("fromPeriod") String fromPeriod,
+            @Param("toPeriod") String toPeriod,
+            @Param("entryType") String entryType
+    );
+
     @Query(value = """
             SELECT COALESCE(SUM(amount), 0) AS totalAmount,
                    COUNT(*) AS transactionCount
