@@ -10,6 +10,7 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.Authentication;
@@ -28,9 +29,16 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
     private final ConcurrentHashMap<String, Bucket> buckets = new ConcurrentHashMap<>();
     private final ObjectMapper objectMapper;
+    private final RateLimitProperties rateLimitProperties;
+
+    @Autowired
+    public RateLimitFilter(ObjectMapper objectMapper, RateLimitProperties rateLimitProperties) {
+        this.objectMapper = objectMapper;
+        this.rateLimitProperties = rateLimitProperties != null ? rateLimitProperties : RateLimitProperties.defaults();
+    }
 
     public RateLimitFilter(ObjectMapper objectMapper) {
-        this.objectMapper = objectMapper;
+        this(objectMapper, RateLimitProperties.defaults());
     }
 
     @Override
@@ -45,7 +53,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         }
 
         String path = request.getRequestURI();
-        Integer limitPerMinute = limitForPath(path);
+        Integer limitPerMinute = rateLimitProperties.limitForPath(path);
         if (limitPerMinute == null) {
             filterChain.doFilter(request, response);
             return;
@@ -53,6 +61,9 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
         String subject = resolveSubjectKey(request);
         String bucketKey = path + ":" + subject;
+        if (buckets.size() >= rateLimitProperties.maxTrackedKeys() && !buckets.containsKey(bucketKey)) {
+            buckets.clear();
+        }
         Bucket bucket = buckets.computeIfAbsent(bucketKey, k -> Bucket.builder()
                 .addLimit(Bandwidth.builder()
                         .capacity(limitPerMinute)
@@ -76,17 +87,6 @@ public class RateLimitFilter extends OncePerRequestFilter {
         }
 
         filterChain.doFilter(request, response);
-    }
-
-    private Integer limitForPath(String path) {
-        return switch (path) {
-            case "/api/v1/auth/login", "/api/v1/auth/biometric" -> 20;
-            case "/api/v1/transfers/inquiry", "/api/v1/assistant/topup-bill/inquiry" -> 40;
-            case "/api/v1/transfers/execute", "/api/v1/assistant/topup-bill/execute" -> 15;
-            case "/api/v1/assistant/chat" -> 30;
-            case "/api/v1/assistant/voice", "/api/v1/assistant/voice/transcribe" -> 10;
-            default -> null;
-        };
     }
 
     private String resolveSubjectKey(HttpServletRequest request) {

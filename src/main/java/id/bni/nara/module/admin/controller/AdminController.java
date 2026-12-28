@@ -2,17 +2,21 @@ package id.bni.nara.module.admin.controller;
 
 import id.bni.nara.common.api.ApiResponse;
 import id.bni.nara.common.security.AuthPrincipal;
+import id.bni.nara.module.admin.model.constants.AdminAnalyticsPeriodEnum;
+import id.bni.nara.module.admin.model.constants.AdminAuditPolicyEnum;
 import id.bni.nara.module.admin.model.dto.request.UpdateUserStatusRequest;
 import id.bni.nara.module.admin.model.dto.response.AdminOverviewDto;
 import id.bni.nara.module.admin.model.dto.response.AiRoutingMetricsDto;
 import id.bni.nara.module.admin.model.dto.response.SecurityEventItemDto;
 import id.bni.nara.module.admin.model.dto.response.UserStatusUpdateResultDto;
-import id.bni.nara.module.admin.service.AdminService;
-import id.bni.nara.module.admin.service.AdminService.AnalyticsPeriod;
+import id.bni.nara.module.admin.service.AdminAnalyticsService;
+import id.bni.nara.module.admin.service.AdminSecurityAuditService;
+import id.bni.nara.module.admin.service.AdminUserManagementService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
@@ -22,14 +26,13 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/v1/admin")
 @PreAuthorize("hasRole('ADMIN')")
+@RequiredArgsConstructor
 @Tag(name = "Admin Analytics & RBAC", description = "Dashboard analitik, AI routing metrics, & audit keamanan (Khusus ADMIN)")
 public class AdminController {
 
-    private final AdminService adminService;
-
-    public AdminController(AdminService adminService) {
-        this.adminService = adminService;
-    }
+    private final AdminAnalyticsService adminAnalyticsService;
+    private final AdminSecurityAuditService adminSecurityAuditService;
+    private final AdminUserManagementService adminUserManagementService;
 
     @GetMapping("/analytics/overview")
     @Operation(summary = "Ringkasan analitik sistem untuk Dashboard Admin")
@@ -37,7 +40,7 @@ public class AdminController {
             @Parameter(description = "Opsional: TODAY | LAST_7_DAYS | LAST_30_DAYS")
             @RequestParam(required = false) String period
     ) {
-        return ApiResponse.success(adminService.getOverview(AnalyticsPeriod.parse(period)));
+        return ApiResponse.success(adminAnalyticsService.getOverview(AdminAnalyticsPeriodEnum.parse(period)));
     }
 
     @GetMapping("/ai/routing-metrics")
@@ -46,7 +49,7 @@ public class AdminController {
             @Parameter(description = "Opsional: TODAY | LAST_7_DAYS | LAST_30_DAYS")
             @RequestParam(required = false) String period
     ) {
-        return ApiResponse.success(adminService.getAiMetrics(AnalyticsPeriod.parse(period)));
+        return ApiResponse.success(adminAnalyticsService.getAiMetrics(AdminAnalyticsPeriodEnum.parse(period)));
     }
 
     @GetMapping("/audit/security-events")
@@ -61,8 +64,15 @@ public class AdminController {
             @Parameter(description = "Opsional, 0-based. Mengaktifkan mode paginasi") @RequestParam(required = false) Integer page,
             @Parameter(description = "Opsional, default 50, maks 200") @RequestParam(required = false) Integer size
     ) {
-        AdminService.SecurityEventPage result = adminService.getSecurityEvents(
-                eventType, userId, from, to, page, size, Math.min(Math.max(limit, 1), AdminService.MAX_AUDIT_PAGE_SIZE));
+        AdminSecurityAuditService.SecurityEventPage result = adminSecurityAuditService.getSecurityEvents(
+                eventType,
+                userId,
+                from,
+                to,
+                page,
+                size,
+                Math.min(Math.max(limit, 1), AdminAuditPolicyEnum.MAX_PAGE_SIZE.getValue())
+        );
         return result.pagination() != null
                 ? ApiResponse.success(result.items(), result.pagination())
                 : ApiResponse.success(result.items());
@@ -75,6 +85,6 @@ public class AdminController {
             @PathVariable String userId,
             @Valid @RequestBody UpdateUserStatusRequest request
     ) {
-        return ApiResponse.success(adminService.updateUserStatus(adminPrincipal.userId(), userId, request));
+        return ApiResponse.success(adminUserManagementService.updateUserStatus(adminPrincipal.userId(), userId, request));
     }
 }

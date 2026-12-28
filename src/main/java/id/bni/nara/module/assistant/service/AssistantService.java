@@ -1,8 +1,5 @@
 package id.bni.nara.module.assistant.service;
 
-import id.bni.nara.module.assistant.parser.Tier0IndonesianParser;
-import id.bni.nara.module.assistant.model.constants.AssistantRoutingTierEnum;
-import id.bni.nara.module.assistant.model.dto.request.AssistantTopupBillInquiryRequest;
 import id.bni.nara.common.util.CryptoHashUtil;
 import id.bni.nara.module.assistant.ai.AiProviderRouter;
 import id.bni.nara.module.assistant.model.constants.AssistantChannelEnum;
@@ -11,13 +8,26 @@ import id.bni.nara.module.assistant.model.constants.AssistantErrorEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantIdPrefixEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantIntentTypeEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantReplyMessageEnum;
+import id.bni.nara.module.assistant.model.constants.AssistantRoutingTierEnum;
+import id.bni.nara.module.assistant.model.dto.internal.IntentDispatchContext;
 import id.bni.nara.module.assistant.model.dto.internal.ResolvedChatIntent;
 import id.bni.nara.module.assistant.model.dto.request.AssistantChatRequest;
 import id.bni.nara.module.assistant.model.dto.request.AssistantTopupBillExecuteRequest;
+import id.bni.nara.module.assistant.model.dto.request.AssistantTopupBillInquiryRequest;
 import id.bni.nara.module.assistant.model.dto.response.AssistantChatResponse;
 import id.bni.nara.module.assistant.model.dto.response.AssistantPayload;
 import id.bni.nara.module.assistant.model.dto.response.AssistantVoiceResponse;
 import id.bni.nara.module.assistant.model.dto.response.AssistantVoiceTranscribeResponse;
+import id.bni.nara.module.assistant.parser.Tier0IndonesianParser;
+import id.bni.nara.module.assistant.parser.Tier0IndonesianParser.ParsedAction;
+import id.bni.nara.module.assistant.service.handler.AssistantIntentHandler;
+import id.bni.nara.module.assistant.service.handler.MutationQueryIntentHandler;
+import id.bni.nara.module.assistant.service.handler.QuestProgressIntentHandler;
+import id.bni.nara.module.assistant.service.handler.SpendingAnomalyIntentHandler;
+import id.bni.nara.module.assistant.service.handler.SplitBillIntentHandler;
+import id.bni.nara.module.assistant.service.handler.StaticHelpIntentHandler;
+import id.bni.nara.module.assistant.service.handler.TopupEwalletIntentHandler;
+import id.bni.nara.module.assistant.service.handler.TransferIntentHandler;
 import id.bni.nara.module.assistant.support.AssistantFinancialCalculator;
 import id.bni.nara.module.transfers.model.dto.response.TransferReceiptDataDto;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,6 +35,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionOperations;
 
+import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
@@ -34,16 +46,45 @@ public class AssistantService {
 
     private final AssistantIntentResolver assistantIntentResolver;
     private final TransferFollowUpService transferFollowUpService;
-    private final AssistantTransferService assistantTransferService;
     private final AssistantEwalletTopupDraftService assistantEwalletTopupDraftService;
     private final AssistantEwalletTopupService assistantEwalletTopupService;
-    private final AssistantAnalyticsService assistantAnalyticsService;
     private final AssistantIntentLogService assistantIntentLogService;
     private final TransactionOperations transactionOperations;
     private final AiProviderRouter aiProviderRouter;
-    private final AssistantFinancialCalculator assistantFinancialCalculator;
+    private final Map<ParsedAction, AssistantIntentHandler> intentHandlers;
+    private final AssistantIntentHandler fallbackHandler;
 
     @Autowired
+    public AssistantService(
+            AssistantIntentResolver assistantIntentResolver,
+            TransferFollowUpService transferFollowUpService,
+            AssistantEwalletTopupDraftService assistantEwalletTopupDraftService,
+            AssistantEwalletTopupService assistantEwalletTopupService,
+            AssistantIntentLogService assistantIntentLogService,
+            TransactionOperations transactionOperations,
+            AiProviderRouter aiProviderRouter,
+            List<AssistantIntentHandler> handlers
+    ) {
+        this.assistantIntentResolver = assistantIntentResolver;
+        this.transferFollowUpService = transferFollowUpService;
+        this.assistantEwalletTopupDraftService = assistantEwalletTopupDraftService;
+        this.assistantEwalletTopupService = assistantEwalletTopupService;
+        this.assistantIntentLogService = assistantIntentLogService;
+        this.transactionOperations = transactionOperations;
+        this.aiProviderRouter = aiProviderRouter;
+
+        EnumMap<ParsedAction, AssistantIntentHandler> registry = new EnumMap<>(ParsedAction.class);
+        if (handlers != null) {
+            for (AssistantIntentHandler handler : handlers) {
+                for (ParsedAction action : handler.supportedActions()) {
+                    registry.put(action, handler);
+                }
+            }
+        }
+        this.intentHandlers = Map.copyOf(registry);
+        this.fallbackHandler = this.intentHandlers.getOrDefault(ParsedAction.UNKNOWN, new StaticHelpIntentHandler());
+    }
+
     public AssistantService(
             AssistantIntentResolver assistantIntentResolver,
             TransferFollowUpService transferFollowUpService,
@@ -56,16 +97,24 @@ public class AssistantService {
             AiProviderRouter aiProviderRouter,
             AssistantFinancialCalculator assistantFinancialCalculator
     ) {
-        this.assistantIntentResolver = assistantIntentResolver;
-        this.transferFollowUpService = transferFollowUpService;
-        this.assistantTransferService = assistantTransferService;
-        this.assistantEwalletTopupDraftService = assistantEwalletTopupDraftService;
-        this.assistantEwalletTopupService = assistantEwalletTopupService;
-        this.assistantAnalyticsService = assistantAnalyticsService;
-        this.assistantIntentLogService = assistantIntentLogService;
-        this.transactionOperations = transactionOperations;
-        this.aiProviderRouter = aiProviderRouter;
-        this.assistantFinancialCalculator = assistantFinancialCalculator;
+        this(
+                assistantIntentResolver,
+                transferFollowUpService,
+                assistantEwalletTopupDraftService,
+                assistantEwalletTopupService,
+                assistantIntentLogService,
+                transactionOperations,
+                aiProviderRouter,
+                List.of(
+                        new TransferIntentHandler(assistantTransferService),
+                        new TopupEwalletIntentHandler(assistantEwalletTopupDraftService),
+                        new MutationQueryIntentHandler(assistantAnalyticsService),
+                        new SpendingAnomalyIntentHandler(assistantAnalyticsService),
+                        new QuestProgressIntentHandler(assistantAnalyticsService),
+                        new SplitBillIntentHandler(assistantFinancialCalculator),
+                        new StaticHelpIntentHandler()
+                )
+        );
     }
 
     public AssistantService(
@@ -187,7 +236,6 @@ public class AssistantService {
     public AssistantChatResponse inquireTopupBill(String userId, AssistantTopupBillInquiryRequest inquiryRequest) {
         long startNs = System.nanoTime();
         String intentId = generateIntentId();
-        // shortcut: logged as TEXT / TIER_0 because chk_intent_channel only allows TEXT|VOICE; add FORM via a migration if analytics needs to tell them apart (session id already does).
         BiConsumer<String, AssistantPayload> persistIntentNow = (outcome, payload) ->
                 assistantIntentLogService.recordIntentLog(
                         userId,
@@ -195,7 +243,7 @@ public class AssistantService {
                         null,
                         AssistantEwalletTopupDraftService.FORM_TOPUP_SESSION_ID,
                         AssistantChannelEnum.TEXT.name(),
-                        Tier0IndonesianParser.ParsedAction.TOPUP_EWALLET.name(),
+                        ParsedAction.TOPUP_EWALLET.name(),
                         outcome,
                         null,
                         inquiryRequest.amount(),
@@ -231,54 +279,8 @@ public class AssistantService {
             );
         }
 
-        return switch (resolved.resolvedAction()) {
-            case TRANSFER -> dispatchTransfer(resolved, intentId, persistIntentNow);
-            case TOPUP_EWALLET -> assistantEwalletTopupDraftService.handleTopupEwalletIntent(
-                    resolved.userId(), intentId, resolved.rawRequest(), resolved.ewalletProvider(),
-                    resolved.ewalletHint(), resolved.resolvedAmount(), persistIntentNow);
-            case MUTATION_QUERY -> AssistantAnalyticsService.needsExtraMutationInsight(resolved.message())
-                    ? assistantAnalyticsService.handleMutationQuery(
-                            resolved.userId(), intentId, resolved.mutationCriteria(), resolved.message())
-                    : assistantAnalyticsService.handleMutationQuery(
-                            resolved.userId(), intentId, resolved.mutationCriteria());
-            case SPENDING_ANOMALY -> assistantAnalyticsService.handleSpendingAnomaly(resolved.userId(), intentId);
-            case QUEST_PROGRESS -> AssistantAnalyticsService.needsQuestCoachHint(resolved.message())
-                    ? assistantAnalyticsService.handleQuestProgress(resolved.userId(), intentId, resolved.message())
-                    : assistantAnalyticsService.handleQuestProgress(resolved.userId(), intentId);
-            case SPLIT_BILL -> handleSplitBill(resolved, intentId);
-            case RECURRING -> staticHelpResponse(intentId, AssistantReplyMessageEnum.RECURRING_CONCEPT);
-            // NAVIGATE always carries its response in the resolved intent; this is only a safe default.
-            case NAVIGATE, UNKNOWN -> staticHelpResponse(intentId, AssistantReplyMessageEnum.GENERAL_HELP_DEFAULT);
-        };
-    }
-
-    private AssistantChatResponse dispatchTransfer(
-            ResolvedChatIntent resolved,
-            String intentId,
-            BiConsumer<String, AssistantPayload> persistIntentNow
-    ) {
-        if (resolved.followUpDraft() != null) {
-            return assistantTransferService.handleTransferFollowUp(
-                    resolved.userId(), intentId, resolved.effectiveRequest(),
-                    resolved.followUpDraft(), resolved.followUpSlots(), persistIntentNow
-            );
-        }
-        return assistantTransferService.handleTransferIntent(
-                resolved.userId(), intentId, resolved.effectiveRequest(),
-                resolved.recipientAlias(), resolved.resolvedAmount(), persistIntentNow
-        );
-    }
-
-    private AssistantChatResponse handleSplitBill(ResolvedChatIntent resolved, String intentId) {
-        return assistantFinancialCalculator.tryCalculateSplitBill(resolved.message())
-                .map(reply -> AssistantChatResponse.textOnly(intentId, AssistantIntentTypeEnum.GENERAL_HELP, reply))
-                .orElseGet(() -> staticHelpResponse(intentId, AssistantReplyMessageEnum.SPLIT_BILL_PROTOTYPE));
-    }
-
-    private AssistantChatResponse staticHelpResponse(String intentId, AssistantReplyMessageEnum replyEnum) {
-        return new AssistantChatResponse(
-                intentId, AssistantIntentTypeEnum.GENERAL_HELP.name(), replyEnum.getTemplate(), null
-        );
+        AssistantIntentHandler handler = intentHandlers.getOrDefault(resolved.resolvedAction(), fallbackHandler);
+        return handler.handle(new IntentDispatchContext(resolved, intentId, persistIntentNow));
     }
 
     private void recordIntentLog(
@@ -310,13 +312,12 @@ public class AssistantService {
 
     /** Recipient for transfers; provider code for top-ups, so a follow-up "200rb" knows which e-wallet. */
     private String extractedAliasFor(ResolvedChatIntent resolved) {
-        if (resolved.recipientAlias() != null || resolved.resolvedAction() != Tier0IndonesianParser.ParsedAction.TOPUP_EWALLET) {
+        if (resolved.recipientAlias() != null || resolved.resolvedAction() != ParsedAction.TOPUP_EWALLET) {
             return resolved.recipientAlias();
         }
         if (resolved.ewalletProvider() != null) {
             return resolved.ewalletProvider();
         }
-        // Same DB alias match the top-up handler used when Tier-0 found no provider name.
         return assistantEwalletTopupDraftService.resolveProviderFromAliases(resolved.rawRequest().message()).orElse(null);
     }
 
