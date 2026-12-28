@@ -67,5 +67,21 @@ class UtilAndJwtTest {
 
         var strongProps = new SecurityProperties("a-very-strong-production-secret-key-at-least-32-bytes", 900, 7, "");
         assertThat(new ProductionSecurityGuard(strongProps)).isNotNull();
+
+        var wildcardCorsProps = new SecurityProperties(
+                "a-very-strong-production-secret-key-at-least-32-bytes", 900, 7, "https://app.bni.co.id, *");
+        assertThatThrownBy(() -> new ProductionSecurityGuard(wildcardCorsProps))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("wildcard");
+    }
+
+    @Test
+    void clientIpResolverPrefersFirstForwardedForEntryAndFallsBackToRemoteAddr() {
+        var req = new org.springframework.mock.web.MockHttpServletRequest();
+        req.setRemoteAddr("10.0.0.5");
+        assertThat(id.bni.nara.common.util.ClientIpResolver.resolve(req)).isEqualTo("10.0.0.5");
+
+        req.addHeader("X-Forwarded-For", "203.0.113.10, 10.0.0.5");
+        assertThat(id.bni.nara.common.util.ClientIpResolver.resolve(req)).isEqualTo("203.0.113.10");
     }
 }

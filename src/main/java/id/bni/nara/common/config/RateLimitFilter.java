@@ -4,6 +4,7 @@ import id.bni.nara.common.api.ApiResponse;
 import id.bni.nara.common.constants.ErrorCodeEnum;
 import id.bni.nara.common.exception.ErrorResponseFactory;
 import id.bni.nara.common.security.AuthPrincipal;
+import id.bni.nara.common.util.ClientIpResolver;
 import io.github.bucket4j.Bandwidth;
 import io.github.bucket4j.Bucket;
 import jakarta.servlet.FilterChain;
@@ -94,10 +95,6 @@ public class RateLimitFilter extends OncePerRequestFilter {
         if (auth != null && auth.getPrincipal() instanceof AuthPrincipal principal) {
             return principal.userId();
         }
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            return forwarded.split(",")[0].trim();
-        }
-        return request.getRemoteAddr() != null ? request.getRemoteAddr() : "unknown";
+        return ClientIpResolver.resolve(request);
     }
 }

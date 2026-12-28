@@ -17,6 +17,7 @@ import id.bni.nara.module.auth.model.entity.AuthSession;
 import id.bni.nara.module.auth.model.entity.UserCredential;
 import id.bni.nara.module.auth.repository.AppUserRepository;
 import id.bni.nara.module.auth.repository.AuthSessionRepository;
+import id.bni.nara.module.auth.repository.SecurityEventRepository;
 import id.bni.nara.module.auth.repository.UserCredentialRepository;
 import id.bni.nara.module.auth.service.AuthService;
 import id.bni.nara.module.auth.service.AuthSessionValidationAdapter;
@@ -251,7 +252,7 @@ class AuthSecurityHardeningUnitTest {
     @Test
     void securityEventServiceSerializesQuotesAndBackslashesIntoValidJson() {
         JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
-        SecurityEventService realService = new SecurityEventService(jdbcTemplate, objectMapper);
+        SecurityEventService realService = new SecurityEventService(new SecurityEventRepository(jdbcTemplate), objectMapper);
         String trickyDeviceId = "dev-\"quoted\"\\slash";
 
         realService.recordSecurityEvent("usr_01", null, null, "LOGIN_BIOMETRIC", "127.0.0.1", Map.of("deviceId", trickyDeviceId));

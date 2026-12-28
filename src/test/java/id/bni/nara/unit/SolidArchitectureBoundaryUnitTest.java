@@ -46,21 +46,21 @@ class SolidArchitectureBoundaryUnitTest {
     }
 
     @Test
-    void parsersAndAdminServicesNeverUseJdbcTemplateDirectly() throws IOException {
+    void parsersAndAllServicesNeverUseJdbcTemplateDirectly() throws IOException {
         List<String> parserViolations = findContentViolations(
                 MAIN_JAVA.resolve("module/assistant/parser"),
                 "JdbcTemplate"
         );
-        List<String> adminServiceViolations = findContentViolations(
-                MAIN_JAVA.resolve("module/admin/service"),
-                "JdbcTemplate"
-        );
+        List<String> serviceViolations = findJavaFiles(MAIN_JAVA.resolve("module")).stream()
+                .filter(p -> p.toString().contains("/service/"))
+                .flatMap(path -> readLinesMatching(path, line -> line.contains("JdbcTemplate")))
+                .toList();
 
         assertThat(parserViolations)
                 .as("Parser layer must remain pure logic without JdbcTemplate (SRP)")
                 .isEmpty();
-        assertThat(adminServiceViolations)
-                .as("Admin services must delegate SQL to repository classes (SRP)")
+        assertThat(serviceViolations)
+                .as("Service layer must delegate SQL to repository classes (SRP)")
                 .isEmpty();
     }
 
@@ -135,6 +135,19 @@ class SolidArchitectureBoundaryUnitTest {
                 .doesNotContain("Pattern.compile(")
                 .contains("AssistantFollowUpResolver")
                 .contains("AssistantSelfServiceResolver");
+    }
+
+    @Test
+    void gamificationServiceUsesEnumsAndMapperWithoutRawStatusLiterals() throws IOException {
+        String src = Files.readString(MAIN_JAVA.resolve("module/gamification/service/GamificationService.java"));
+        assertThat(src)
+                .contains("GamificationMapper")
+                .contains("QuestStatusEnum")
+                .contains("VoucherStatusEnum")
+                .contains("GamificationPolicyEnum")
+                .doesNotContain("\"OFFERED\"")
+                .doesNotContain("\"AVAILABLE\"")
+                .doesNotContain("\"SPEND_CAP\"");
     }
 
     private static List<Path> findJavaFiles(Path root) throws IOException {
