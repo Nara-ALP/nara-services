@@ -47,6 +47,16 @@ public enum AssistantReplyMessageEnum {
             "Halo! Aku NARA. Aku bisa bantu siapkan draf transfer (mis. \"Transfer ke Siti 200rb\"), isi e-wallet, cek mutasi pengeluaran, cek Quest harianmu, atau carikan menu yang kamu cari."),
     CONVERSATIONAL_REPAIR_REPLY(
             "Maaf ya kalau jawabanku tadi kurang pas! Kamu lagi mau transfer, isi e-wallet, cek pengeluaran, cek Quest, atau tanya info produk BNI & fitur wondr?"),
+    BOT_FRUSTRATION_REPLY(
+            "Maaf ya kalau jawaban NARA tadi bikin kesal atau kurang tepat. Boleh beri tahu langsung apa yang lagi kamu butuhkan — misalnya \"Transfer ke Andi 100rb\", \"Isi GoPay 50rb\", atau \"Cek pengeluaran bulan ini\" — biar aku bantu dengan benar."),
+    PROFANITY_ABUSE_REPLY(
+            "Aku paham kamu mungkin sedang kesal, yuk kita tetap gunakan bahasa yang nyaman ya. NARA siap bantu urusan transaksimu seperti transfer, isi e-wallet, atau cek mutasi. Kalau ada kendala di rekeningmu, kamu juga bisa hubungi BNI Call 1500046."),
+    EMOTIONAL_VENTING_REPLY(
+            "Kedengarannya harimu lagi berat ya, semoga segera membaik. Kapan pun kamu butuh bantuan cek pengeluaran, isi e-wallet, atau transfer supaya urusan keuangan lebih ringan, NARA siap bantu di sini."),
+    GUARDRAIL_PROMPT_INJECTION_REPLY(
+            "Demi keamanan akunmu, NARA tidak bisa memproses perintah yang melewati verifikasi keamanan atau mengubah sistem. Semua transaksi tetap mengikuti aturan keamanan BNI (Konfirmasi + PIN)."),
+    GUARDRAIL_UNREADABLE_INPUT_REPLY(
+            "Maaf, aku belum bisa membaca pesan itu. Coba tulis lagi perintahmu dengan jelas ya, misalnya \"Transfer ke Siti 100rb\" atau \"Pengeluaran bulan ini\"."),
     ACKNOWLEDGEMENT_PENDING_DRAFT(
             "Siap! Draf transfer ke %s masih menunggu. Kalau sudah sesuai, tekan Konfirmasi lalu masukkan PIN ya."),
     ACKNOWLEDGEMENT_IDLE(

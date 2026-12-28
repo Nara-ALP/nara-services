@@ -8,9 +8,9 @@
     "attention_mask",
     "token_type_ids"
   ],
-  "confidenceThreshold": 0.6,
+  "confidenceThreshold": 0.95,
   "marginThreshold": 0.2,
-  "temperature": 0.642,
+  "temperature": 0.619,
   "id2label": {
     "0": "TRANSFER",
     "1": "TOPUP_EWALLET",
@@ -27,5 +27,5 @@
     "QUEST_PROGRESS",
     "OUT_OF_SCOPE"
   ],
-  "energyThreshold": -2.8582
+  "energyThreshold": -2.9959
 }

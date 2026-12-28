@@ -62,6 +62,25 @@ public class AssistantEdgeCaseHandler {
             case GREETING -> Optional.of(generalHelpReply(
                     ParsedAction.UNKNOWN, AssistantReplyMessageEnum.GREETING_WELCOME));
             case CONVERSATIONAL_REPAIR -> handleConversationalRepair(userId, req.sessionId());
+            case BOT_FRUSTRATION -> Optional.of(new AssistantEdgeReply(
+                    ParsedAction.UNKNOWN,
+                    new AssistantChatResponse(
+                            null,
+                            AssistantIntentTypeEnum.CLARIFICATION.name(),
+                            AssistantReplyMessageEnum.BOT_FRUSTRATION_REPLY.getTemplate(),
+                            null
+                    )
+            ));
+            case PROFANITY_ABUSE -> Optional.of(new AssistantEdgeReply(
+                    ParsedAction.UNKNOWN,
+                    new AssistantChatResponse(
+                            null,
+                            AssistantIntentTypeEnum.OUT_OF_SCOPE.name(),
+                            AssistantReplyMessageEnum.PROFANITY_ABUSE_REPLY.getTemplate(),
+                            null
+                    )
+            ));
+            case EMOTIONAL_VENTING -> fixed(AssistantReplyMessageEnum.EMOTIONAL_VENTING_REPLY);
             case ACKNOWLEDGEMENT -> handleAcknowledgement(userId, req.sessionId(), req.message());
         };
     }

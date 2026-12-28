@@ -15,6 +15,7 @@ import id.bni.nara.module.assistant.model.constants.AssistantIntentTypeEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantLlmActionEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantPolicyEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantReplyMessageEnum;
+import id.bni.nara.module.assistant.model.constants.PromptGuardrailRejectionReasonEnum;
 import id.bni.nara.module.assistant.model.constants.RoutingChoiceEnum;
 import id.bni.nara.module.assistant.model.dto.internal.AssistantEdgeReply;
 import id.bni.nara.module.assistant.model.dto.internal.ChatResolutionContext;
@@ -40,6 +41,7 @@ import java.time.YearMonth;
 import java.time.format.DateTimeParseException;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * Orchestrates incoming assistant messages through the ordered NLU pipeline:
@@ -51,6 +53,23 @@ import java.util.Optional;
 @Slf4j
 @Service
 public class AssistantIntentResolver {
+
+    /**
+     * Defense-in-depth domain sanity signals for Tier-1/Tier-2 fallback predictions when Tier-0 found no action.
+     * Prevents spurious ONNX intensifier activations (e.g. "parah banget lu", "apasi gajelas") from triggering
+     * financial anomaly or quest cards on completely unrelated text.
+     */
+    private static final Pattern ANOMALY_DOMAIN_SIGNAL = Pattern.compile(
+            "(?i)\\b(?:uang|duit\\w*|saldo\\w*|gaji\\w*|dompet\\w*|tabungan|rekening|pengeluaran\\w*|pemasukan\\w*"
+                    + "|belanja\\w*|jajan\\w*|makan\\w*|minum\\w*|kopi|ngopi|transaksi|mutasi|biaya|tagihan|bayar\\w*"
+                    + "|boros\\w*|bengkak|boncos|tekor|hedon|khilaf|hemat|mahal\\w*|tipis|terkuras|kuras|melayang|habis|abis|ludes|bocor\\w*"
+                    + "|gaya\\s+hidup|keuangan|kas|naik\\w*|lonjak\\w*|anomali|spend\\w*|expense\\w*|budget)\\b"
+    );
+    private static final Pattern QUEST_DOMAIN_SIGNAL = Pattern.compile(
+            "(?i)\\b(?:quest|misi\\w*|tantangan|challenge\\w*|progres\\w*|progress|xp|level|lv\\.?\\s*\\d*"
+                    + "|badge\\w*|lencana|voucher\\w*|kupon|diskon|reward\\w*|hadiah|poin|point\\w*|streak|target"
+                    + "|pencapaian|achievement|stempel|stamp|klaim|claim|rpg|wrapped|sahabat|profil|tuntas|selesai\\w*)\\b"
+    );
 
     private final Tier0IndonesianParser tier0Parser;
     private final RecipientSlotResolver recipientSlotResolver;
@@ -136,8 +155,10 @@ public class AssistantIntentResolver {
     public ResolvedChatIntent resolve(String userId, AssistantChatRequest req) {
         ChatResolutionContext context = new ChatResolutionContext(userId, req);
 
-        if (PromptGuardrail.evaluatePreFilterRejection(context.getMessage()).isPresent()) {
-            context.applyGuardrailRejection();
+        Optional<PromptGuardrailRejectionReasonEnum> guardrailRejection =
+                PromptGuardrail.evaluatePreFilterRejection(context.getMessage());
+        if (guardrailRejection.isPresent()) {
+            context.applyGuardrailRejection(guardrailRejection.get());
             return context.toResolvedIntent();
         }
 
@@ -282,6 +303,10 @@ public class AssistantIntentResolver {
         }
 
         ParsedAction resolvedAction = AssistantLlmActionEnum.toParsedAction(extractedIntent.action());
+        if (!hasExpectedDomainSignalForFallback(resolvedAction, context.getMessage())) {
+            context.applyLlmOutOfScope(context.getCachedLlmProviderId());
+            return;
+        }
         String recipientAlias = context.getRecipientAlias() != null
                 ? context.getRecipientAlias()
                 : extractedIntent.recipientAlias();
@@ -316,6 +341,17 @@ public class AssistantIntentResolver {
         Long amount = IndonesianNumberParser.findAmountSpans(message).isEmpty() ? null : intent.amount();
         return new ExtractedNluIntent(intent.action(), intent.recipientAlias(), amount, intent.ewalletProvider(),
                 intent.ewalletHint(), categoryCode, period, intent.keywordFilter(), intent.confidence());
+    }
+
+    private static boolean hasExpectedDomainSignalForFallback(ParsedAction action, String message) {
+        if (message == null || message.isBlank()) {
+            return false;
+        }
+        return switch (action) {
+            case SPENDING_ANOMALY -> ANOMALY_DOMAIN_SIGNAL.matcher(message).find();
+            case QUEST_PROGRESS -> QUEST_DOMAIN_SIGNAL.matcher(message).find();
+            default -> true;
+        };
     }
 
     private static boolean isValidPeriod(String period) {
