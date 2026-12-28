@@ -108,6 +108,35 @@ class SolidArchitectureBoundaryUnitTest {
                 .contains("AssistantIntentHandler");
     }
 
+    @Test
+    void tier0ParserDelegatesNormalizationAndMutationCriteriaToFocusedComponents() throws IOException {
+        Path tier0Path = MAIN_JAVA.resolve("module/assistant/parser/Tier0IndonesianParser.java");
+        List<String> lines = Files.readAllLines(tier0Path);
+        String src = String.join("\n", lines);
+
+        assertThat(lines.size())
+                .as("Tier0IndonesianParser must stay focused (< 450 LOC) after SRP split")
+                .isLessThan(450);
+        assertThat(src)
+                .contains("IndonesianTextNormalizer")
+                .contains("MutationCriteriaParser");
+    }
+
+    @Test
+    void assistantIntentResolverDelegatesFollowUpsAndSelfServiceWithoutInlineRegexes() throws IOException {
+        Path resolverPath = MAIN_JAVA.resolve("module/assistant/service/AssistantIntentResolver.java");
+        List<String> lines = Files.readAllLines(resolverPath);
+        String src = String.join("\n", lines);
+
+        assertThat(lines.size())
+                .as("AssistantIntentResolver must stay focused (< 400 LOC) after SRP split")
+                .isLessThan(400);
+        assertThat(src)
+                .doesNotContain("Pattern.compile(")
+                .contains("AssistantFollowUpResolver")
+                .contains("AssistantSelfServiceResolver");
+    }
+
     private static List<Path> findJavaFiles(Path root) throws IOException {
         try (Stream<Path> stream = Files.walk(root)) {
             return stream.filter(p -> p.toString().endsWith(".java")).toList();
