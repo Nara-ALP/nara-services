@@ -7,6 +7,7 @@ import id.bni.nara.common.constants.ErrorCodeEnum;
 import id.bni.nara.common.exception.GlobalExceptionHandler;
 import id.bni.nara.common.exception.error.BusinessException;
 import id.bni.nara.module.accounts.repository.AccountRepository;
+import id.bni.nara.module.accounts.service.AccountBalanceService;
 import id.bni.nara.module.auth.service.PinVerificationService;
 import id.bni.nara.module.gamification.service.GamificationService;
 import id.bni.nara.module.gamification.service.QuestSyncService;
@@ -226,7 +227,7 @@ class BackendAuditFixesUnitTest {
                 transferMethodRepository,
                 transferDraftRepository,
                 transferRepository,
-                accountRepository,
+                new AccountBalanceService(accountRepository),
                 pinVerificationService,
                 questSyncService,
                 transferRecipientService,

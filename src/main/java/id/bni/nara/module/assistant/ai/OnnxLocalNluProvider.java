@@ -7,11 +7,14 @@ import ai.onnxruntime.OrtEnvironment;
 import ai.onnxruntime.OrtException;
 import ai.onnxruntime.OrtSession;
 import id.bni.nara.common.config.AiProviderProperties;
+import id.bni.nara.module.assistant.model.constants.AiProviderDefaultEnum;
+import id.bni.nara.module.assistant.model.constants.AiProviderTypeEnum;
 import id.bni.nara.module.assistant.parser.Tier0IndonesianParser;
 import id.bni.nara.module.assistant.parser.Tier0IndonesianParser.ParsedMutationCriteria;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -25,8 +28,9 @@ import java.util.*;
  * with 4-Layer OUT_OF_SCOPE guardrails (pre-filter, trained OOS class, dual softmax confidence+margin gate,
  * and deterministic Tier0IndonesianParser slot extraction).
  */
+@Order(0)
 @Component
-public class OnnxLocalNluProvider implements LlmNluProvider, AutoCloseable {
+public class OnnxLocalNluProvider implements LlmNluProvider, LocalNluAnalyzer, AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(OnnxLocalNluProvider.class);
     private static final List<String> DEFAULT_LABELS = List.of(
@@ -176,7 +180,17 @@ public class OnnxLocalNluProvider implements LlmNluProvider, AutoCloseable {
 
     @Override
     public String providerId() {
-        return "onnx-bert-v1";
+        return AiProviderDefaultEnum.ONNX_PROVIDER_ID.getValue();
+    }
+
+    @Override
+    public AiProviderTypeEnum providerType() {
+        return AiProviderTypeEnum.ONNX_LOCAL;
+    }
+
+    @Override
+    public int fallbackPriority() {
+        return 0;
     }
 
     @Override
@@ -188,6 +202,7 @@ public class OnnxLocalNluProvider implements LlmNluProvider, AutoCloseable {
     public record Analysis(InferenceDetail detail, ExtractedNluIntent intent) {
     }
 
+    @Override
     public NluRoutingMode routingMode() {
         return NluRoutingMode.parse(properties != null && properties.onnx() != null ? properties.onnx().routingMode() : null);
     }
@@ -201,6 +216,7 @@ public class OnnxLocalNluProvider implements LlmNluProvider, AutoCloseable {
     }
 
     /** Runs inference once; {@link #extractIntent} and the routing policy both build on this. */
+    @Override
     public Analysis analyze(String sanitizedMessage) {
         InferenceDetail detail = inferDetailed(sanitizedMessage);
         return new Analysis(detail, buildIntent(detail, sanitizedMessage));

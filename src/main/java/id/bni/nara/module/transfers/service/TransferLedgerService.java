@@ -2,10 +2,8 @@ package id.bni.nara.module.transfers.service;
 
 import id.bni.nara.module.transactions.model.constants.LedgerCategoryCodeEnum;
 import id.bni.nara.module.transactions.model.constants.LedgerEntryCodeEnum;
-import id.bni.nara.module.transactions.model.constants.LedgerEntryStatusEnum;
-import id.bni.nara.module.transactions.model.constants.LedgerEntryTypeEnum;
-import id.bni.nara.module.transactions.model.entity.AccountLedgerEntry;
-import id.bni.nara.module.transactions.repository.AccountLedgerEntryRepository;
+import id.bni.nara.module.transactions.model.dto.internal.DebitLedgerPostingCommand;
+import id.bni.nara.module.transactions.service.LedgerPostingService;
 import id.bni.nara.module.transfers.model.constants.TransferHistoryStepEnum;
 import id.bni.nara.module.transfers.model.constants.TransferLedgerDescriptionEnum;
 import id.bni.nara.module.transfers.model.entity.TransferStatusHistory;
@@ -24,7 +22,7 @@ import java.time.OffsetDateTime;
 public class TransferLedgerService {
 
     private final TransferStatusHistoryRepository transferStatusHistoryRepository;
-    private final AccountLedgerEntryRepository accountLedgerEntryRepository;
+    private final LedgerPostingService ledgerPostingService;
 
     @Transactional
     public void recordStatusHistories(String transferId, OffsetDateTime executedAt) {
@@ -95,19 +93,17 @@ public class TransferLedgerService {
             BigDecimal balanceAfter,
             OffsetDateTime createdAt
     ) {
-        AccountLedgerEntry entry = AccountLedgerEntry.builder()
-                .accountId(accountId)
-                .transferId(transferId)
-                .entryType(LedgerEntryTypeEnum.DEBIT.name())
-                .entryCode(entryCode.name())
-                .categoryCode(categoryCode.name())
-                .merchantName(merchantName)
-                .description(description)
-                .amount(amount)
-                .balanceAfter(balanceAfter)
-                .status(LedgerEntryStatusEnum.SUCCESS.name())
-                .createdAt(createdAt)
-                .build();
-        accountLedgerEntryRepository.save(entry);
+        ledgerPostingService.postDebit(new DebitLedgerPostingCommand(
+                accountId,
+                transferId,
+                null,
+                entryCode,
+                categoryCode,
+                merchantName,
+                description,
+                amount,
+                balanceAfter,
+                createdAt
+        ));
     }
 }

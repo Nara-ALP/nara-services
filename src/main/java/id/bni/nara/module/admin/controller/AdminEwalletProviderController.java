@@ -5,7 +5,7 @@ import id.bni.nara.common.security.AuthPrincipal;
 import id.bni.nara.module.admin.model.dto.request.EwalletProviderCreateRequest;
 import id.bni.nara.module.admin.model.dto.request.EwalletProviderUpdateRequest;
 import id.bni.nara.module.admin.model.dto.response.EwalletProviderAdminDto;
-import id.bni.nara.module.admin.service.AdminCatalogService;
+import id.bni.nara.module.admin.service.AdminEwalletProviderService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -22,16 +22,16 @@ import java.util.List;
 @Tag(name = "Admin — E-wallet", description = "Kelola provider e-wallet (Khusus ADMIN)")
 public class AdminEwalletProviderController {
 
-    private final AdminCatalogService catalogService;
+    private final AdminEwalletProviderService ewalletProviderService;
 
-    public AdminEwalletProviderController(AdminCatalogService catalogService) {
-        this.catalogService = catalogService;
+    public AdminEwalletProviderController(AdminEwalletProviderService ewalletProviderService) {
+        this.ewalletProviderService = ewalletProviderService;
     }
 
     @GetMapping
     @Operation(summary = "Daftar provider e-wallet + jumlah akun tertaut")
     public ApiResponse<List<EwalletProviderAdminDto>> listProviders() {
-        return ApiResponse.success(catalogService.listEwalletProviders());
+        return ApiResponse.success(ewalletProviderService.listEwalletProviders());
     }
 
     @PostMapping
@@ -41,7 +41,7 @@ public class AdminEwalletProviderController {
             @AuthenticationPrincipal AuthPrincipal admin,
             @Valid @RequestBody EwalletProviderCreateRequest request
     ) {
-        return ApiResponse.success(catalogService.createEwalletProvider(admin.userId(), request));
+        return ApiResponse.success(ewalletProviderService.createEwalletProvider(admin.userId(), request));
     }
 
     @PutMapping("/{providerCode}")
@@ -51,6 +51,6 @@ public class AdminEwalletProviderController {
             @PathVariable String providerCode,
             @Valid @RequestBody EwalletProviderUpdateRequest request
     ) {
-        return ApiResponse.success(catalogService.updateEwalletProvider(admin.userId(), providerCode, request));
+        return ApiResponse.success(ewalletProviderService.updateEwalletProvider(admin.userId(), providerCode, request));
     }
 }

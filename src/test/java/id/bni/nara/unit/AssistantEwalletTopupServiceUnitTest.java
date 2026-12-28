@@ -12,6 +12,7 @@ import id.bni.nara.module.accounts.model.entity.EwalletProvider;
 import id.bni.nara.module.accounts.repository.AccountRepository;
 import id.bni.nara.module.accounts.repository.EwalletAccountRepository;
 import id.bni.nara.module.accounts.repository.EwalletProviderRepository;
+import id.bni.nara.module.accounts.service.AccountBalanceService;
 import id.bni.nara.module.assistant.mapper.AssistantMapper;
 import id.bni.nara.module.assistant.model.constants.AssistantErrorDetailKeyEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantErrorEnum;
@@ -43,6 +44,7 @@ import id.bni.nara.module.transactions.model.constants.LedgerCategoryCodeEnum;
 import id.bni.nara.module.transactions.model.constants.LedgerEntryCodeEnum;
 import id.bni.nara.module.transactions.model.entity.AccountLedgerEntry;
 import id.bni.nara.module.transactions.repository.AccountLedgerEntryRepository;
+import id.bni.nara.module.transactions.service.LedgerPostingService;
 import id.bni.nara.module.transfers.model.dto.response.TransferReceiptDataDto;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -112,8 +114,8 @@ class AssistantEwalletTopupServiceUnitTest {
                 ewalletProviderRepository,
                 ewalletTopupDraftRepository,
                 ewalletTopupRepository,
-                accountRepository,
-                accountLedgerEntryRepository,
+                new AccountBalanceService(accountRepository),
+                new LedgerPostingService(accountLedgerEntryRepository),
                 pinVerificationService,
                 questSyncService,
                 assistantMapper,
@@ -634,7 +636,7 @@ class AssistantEwalletTopupServiceUnitTest {
         acc.setProductName("TAPLUS BNI");
         acc.setStatus(AccountStatusEnum.ACTIVE.name());
         acc.setIsPrimary(1);
-        acc.setEffectiveBalance(BigDecimal.valueOf(balance));
+        acc.initializeBalance(BigDecimal.valueOf(balance));
         return acc;
     }
 

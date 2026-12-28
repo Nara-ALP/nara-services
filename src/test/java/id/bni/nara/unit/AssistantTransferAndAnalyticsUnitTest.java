@@ -652,7 +652,7 @@ class AssistantTransferAndAnalyticsUnitTest {
         account.setProductName("TAPLUS BNI");
         account.setStatus(AccountStatusEnum.ACTIVE.name());
         account.setIsPrimary(1);
-        account.setEffectiveBalance(BigDecimal.valueOf(balance));
+        account.initializeBalance(BigDecimal.valueOf(balance));
         return account;
     }
 

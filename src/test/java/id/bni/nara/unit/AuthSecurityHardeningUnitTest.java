@@ -19,6 +19,7 @@ import id.bni.nara.module.auth.repository.AppUserRepository;
 import id.bni.nara.module.auth.repository.AuthSessionRepository;
 import id.bni.nara.module.auth.repository.UserCredentialRepository;
 import id.bni.nara.module.auth.service.AuthService;
+import id.bni.nara.module.auth.service.AuthSessionValidationAdapter;
 import id.bni.nara.module.auth.service.PinVerificationService;
 import id.bni.nara.module.auth.service.SecurityEventService;
 import jakarta.servlet.FilterChain;
@@ -79,7 +80,11 @@ class AuthSecurityHardeningUnitTest {
         securityProperties = new SecurityProperties("super-secret-jwt-key-minimum-32-chars", 900, 7, "");
         jwtService = new JwtService(securityProperties);
         objectMapper = new ObjectMapper();
-        jwtAuthenticationFilter = new JwtAuthenticationFilter(jwtService, authSessionRepository, appUserRepository, objectMapper);
+        jwtAuthenticationFilter = new JwtAuthenticationFilter(
+                jwtService,
+                new AuthSessionValidationAdapter(authSessionRepository, appUserRepository),
+                objectMapper
+        );
         authService = new AuthService(
                 appUserRepository,
                 userCredentialRepository,

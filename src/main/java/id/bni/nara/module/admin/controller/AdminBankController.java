@@ -7,7 +7,8 @@ import id.bni.nara.module.admin.model.dto.request.BankUpdateRequest;
 import id.bni.nara.module.admin.model.dto.request.TransferMethodUpdateRequest;
 import id.bni.nara.module.admin.model.dto.response.BankAdminDto;
 import id.bni.nara.module.admin.model.dto.response.TransferMethodAdminDto;
-import id.bni.nara.module.admin.service.AdminCatalogService;
+import id.bni.nara.module.admin.service.AdminBankService;
+import id.bni.nara.module.admin.service.AdminTransferMethodService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -24,10 +25,15 @@ import java.util.List;
 @Tag(name = "Admin — Bank & Transfer", description = "Kelola bank tujuan & metode transfer (Khusus ADMIN)")
 public class AdminBankController {
 
-    private final AdminCatalogService catalogService;
+    private final AdminBankService bankService;
+    private final AdminTransferMethodService transferMethodService;
 
-    public AdminBankController(AdminCatalogService catalogService) {
-        this.catalogService = catalogService;
+    public AdminBankController(
+            AdminBankService bankService,
+            AdminTransferMethodService transferMethodService
+    ) {
+        this.bankService = bankService;
+        this.transferMethodService = transferMethodService;
     }
 
     @GetMapping("/banks")
@@ -36,7 +42,7 @@ public class AdminBankController {
             @RequestParam(required = false) String q,
             @RequestParam(required = false) Boolean isActive
     ) {
-        return ApiResponse.success(catalogService.listBanks(q, isActive));
+        return ApiResponse.success(bankService.listBanks(q, isActive));
     }
 
     @PostMapping("/banks")
@@ -46,7 +52,7 @@ public class AdminBankController {
             @AuthenticationPrincipal AuthPrincipal admin,
             @Valid @RequestBody BankCreateRequest request
     ) {
-        return ApiResponse.success(catalogService.createBank(admin.userId(), request));
+        return ApiResponse.success(bankService.createBank(admin.userId(), request));
     }
 
     @PutMapping("/banks/{bankCode}")
@@ -56,13 +62,13 @@ public class AdminBankController {
             @PathVariable String bankCode,
             @Valid @RequestBody BankUpdateRequest request
     ) {
-        return ApiResponse.success(catalogService.updateBank(admin.userId(), bankCode, request));
+        return ApiResponse.success(bankService.updateBank(admin.userId(), bankCode, request));
     }
 
     @GetMapping("/transfer-methods")
     @Operation(summary = "Daftar metode transfer beserta biaya & limit")
     public ApiResponse<List<TransferMethodAdminDto>> listTransferMethods() {
-        return ApiResponse.success(catalogService.listTransferMethods());
+        return ApiResponse.success(transferMethodService.listTransferMethods());
     }
 
     @PutMapping("/transfer-methods/{methodCode}")
@@ -72,6 +78,6 @@ public class AdminBankController {
             @PathVariable String methodCode,
             @Valid @RequestBody TransferMethodUpdateRequest request
     ) {
-        return ApiResponse.success(catalogService.updateTransferMethod(admin.userId(), methodCode, request));
+        return ApiResponse.success(transferMethodService.updateTransferMethod(admin.userId(), methodCode, request));
     }
 }

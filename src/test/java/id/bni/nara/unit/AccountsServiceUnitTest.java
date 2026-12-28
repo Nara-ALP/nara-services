@@ -70,7 +70,7 @@ class AccountsServiceUnitTest {
         account.setIsPrimary(1);
         account.setCurrency("IDR ");
         account.setStatus(AccountStatusEnum.ACTIVE.name());
-        account.setEffectiveBalance(new BigDecimal("1500000.00"));
+        account.initializeBalance(new BigDecimal("1500000.00"));
         account.setCardTheme(CardThemeEnum.ORANGE.getTheme());
 
         when(accountRepository.findByUserIdAndStatusOrderByIsPrimaryDescAccountNumberAsc(
