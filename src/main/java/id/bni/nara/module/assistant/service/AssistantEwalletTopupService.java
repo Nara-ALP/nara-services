@@ -3,13 +3,12 @@ package id.bni.nara.module.assistant.service;
 import id.bni.nara.common.util.AccountMaskingUtil;
 import id.bni.nara.common.util.CryptoHashUtil;
 import id.bni.nara.common.util.WibTimeUtil;
-import id.bni.nara.module.accounts.model.constants.AccountStatusEnum;
 import id.bni.nara.module.accounts.model.entity.Account;
 import id.bni.nara.module.accounts.model.entity.EwalletAccount;
 import id.bni.nara.module.accounts.model.entity.EwalletProvider;
-import id.bni.nara.module.accounts.repository.AccountRepository;
 import id.bni.nara.module.accounts.repository.EwalletAccountRepository;
 import id.bni.nara.module.accounts.repository.EwalletProviderRepository;
+import id.bni.nara.module.accounts.service.AccountBalanceService;
 import id.bni.nara.module.assistant.mapper.AssistantMapper;
 import id.bni.nara.module.assistant.model.constants.AssistantErrorDetailKeyEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantErrorEnum;
@@ -26,7 +25,8 @@ import id.bni.nara.module.notification.model.constants.NotificationEventTypeEnum
 import id.bni.nara.module.notification.service.NotificationService;
 import id.bni.nara.module.transactions.model.constants.LedgerCategoryCodeEnum;
 import id.bni.nara.module.transactions.model.constants.LedgerEntryCodeEnum;
-import id.bni.nara.module.transactions.repository.AccountLedgerEntryRepository;
+import id.bni.nara.module.transactions.model.dto.internal.DebitLedgerPostingCommand;
+import id.bni.nara.module.transactions.service.LedgerPostingService;
 import id.bni.nara.module.transfers.model.dto.response.TransferReceiptDataDto;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -56,8 +56,8 @@ public class AssistantEwalletTopupService {
     private final EwalletProviderRepository ewalletProviderRepository;
     private final EwalletTopupDraftRepository ewalletTopupDraftRepository;
     private final EwalletTopupRepository ewalletTopupRepository;
-    private final AccountRepository accountRepository;
-    private final AccountLedgerEntryRepository accountLedgerEntryRepository;
+    private final AccountBalanceService accountBalanceService;
+    private final LedgerPostingService ledgerPostingService;
     private final PinVerificationService pinVerificationService;
     private final QuestSyncService questSyncService;
     private final AssistantMapper assistantMapper;
@@ -192,25 +192,23 @@ public class AssistantEwalletTopupService {
     }
 
     private Account lockActiveSourceAccount(String userId, String sourceAccountId) {
-        Account sourceAccount = accountRepository.findByIdAndUserIdForUpdate(sourceAccountId.trim(), userId)
+        Account sourceAccount = accountBalanceService.lockOwnedAccount(sourceAccountId, userId)
                 .orElseThrow(AssistantErrorEnum.SOURCE_ACCOUNT_INVALID::toException);
-        if (!AccountStatusEnum.ACTIVE.name().equals(sourceAccount.getStatus())) {
+        if (!sourceAccount.isActiveAccount()) {
             throw AssistantErrorEnum.SOURCE_ACCOUNT_INACTIVE.toException();
         }
         return sourceAccount;
     }
 
     private EwalletAccount loadTargetWallet(String userId, String ewalletAccountId) {
+        // A wallet unlinked after the draft was made must not receive the top-up.
         return ewalletAccountRepository.findByIdAndUserId(ewalletAccountId, userId)
+                .filter(EwalletAccount::isLinkedAccount)
                 .orElseThrow(AssistantErrorEnum.EWALLET_ACCOUNT_NOT_FOUND::toException);
     }
 
     private BigDecimal debitSourceAccount(Account sourceAccount, BigDecimal totalAmount, OffsetDateTime executedAt) {
-        BigDecimal remainingBalance = sourceAccount.getEffectiveBalance().subtract(totalAmount);
-        sourceAccount.setEffectiveBalance(remainingBalance);
-        sourceAccount.setUpdatedAt(executedAt);
-        accountRepository.save(sourceAccount);
-        return remainingBalance;
+        return accountBalanceService.debitLockedAccount(sourceAccount, totalAmount, executedAt);
     }
 
     private void creditEwalletCachedBalance(
@@ -279,9 +277,17 @@ public class AssistantEwalletTopupService {
             BigDecimal balanceAfter,
             OffsetDateTime createdAt
     ) {
-        accountLedgerEntryRepository.save(assistantMapper.toTopupLedgerDebitEntry(
-                accountId, ewalletTopupId, entryCode, categoryCode,
-                merchantName, description, amount, balanceAfter, createdAt
+        ledgerPostingService.postDebit(new DebitLedgerPostingCommand(
+                accountId,
+                null,
+                ewalletTopupId,
+                entryCode,
+                categoryCode,
+                merchantName,
+                description,
+                amount,
+                balanceAfter,
+                createdAt
         ));
     }
 }

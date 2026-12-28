@@ -1,7 +1,8 @@
 package id.bni.nara.module.assistant.parser;
 
 import id.bni.nara.common.util.FuzzyMatchUtil;
-import org.springframework.jdbc.core.JdbcTemplate;
+import id.bni.nara.module.assistant.repository.RecipientCandidateRepository;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.util.*;
@@ -12,6 +13,7 @@ import java.util.regex.Pattern;
  * against the user's active RECIPIENTS rows using normalized token overlap and Levenshtein distance.
  */
 @Component
+@RequiredArgsConstructor
 public class RecipientSlotResolver {
 
     public record RecipientCandidate(String aliasName, String accountHolderName) {
@@ -43,29 +45,16 @@ public class RecipientSlotResolver {
             "bni", "bca", "mandiri", "bri", "cimb", "permata", "bsi"
     );
 
-    private final JdbcTemplate jdbcTemplate;
-
-    public RecipientSlotResolver(JdbcTemplate jdbcTemplate) {
-        this.jdbcTemplate = jdbcTemplate;
-    }
+    private final RecipientCandidateRepository recipientCandidateRepository;
 
     /**
-     * Queries active RECIPIENTS for {@code userId} and resolves the best matching query term.
+     * Loads active RECIPIENTS candidates via {@link RecipientCandidateRepository} and resolves the best matching query term.
      */
     public Optional<String> resolveAliasForUser(String userId, String message) {
         if (userId == null || userId.isBlank() || message == null || message.isBlank()) {
             return Optional.empty();
         }
-        List<RecipientCandidate> candidates = jdbcTemplate.query(
-                """
-                SELECT alias_name, account_holder_name
-                FROM RECIPIENTS
-                WHERE user_id = ? AND deleted_at IS NULL
-                ORDER BY is_saved DESC, last_transferred_at DESC NULLS LAST
-                """,
-                (rs, rowNum) -> new RecipientCandidate(rs.getString("alias_name"), rs.getString("account_holder_name")),
-                userId
-        );
+        List<RecipientCandidate> candidates = recipientCandidateRepository.findActiveCandidatesByUserId(userId);
         return resolveAliasFromCandidates(message, candidates);
     }
 

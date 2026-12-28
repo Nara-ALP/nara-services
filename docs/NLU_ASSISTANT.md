@@ -21,7 +21,7 @@ pesan -> PromptGuardrail -> edge case -> Tier-0 (regex + typo)  -> [routing mode
 
 Apa pun modelnya (ONNX atau LLM), outputnya tidak dipercaya begitu saja: `period` yang bukan `YYYY-MM` dibuang, `categoryCode` di luar katalog dibuang, dan `amount` dibuang bila pesan tidak menyebut nominal. Balasan ke pengguna tetap dari template.
 
-**Konfigurasi aktif (default `.env`):** `NARA_AI_PROVIDER=onnx-local`, `NARA_AI_CLOUD_FALLBACK_ENABLED=false`, `NARA_AI_ONNX_ROUTING_MODE` tidak diset sehingga `shadow`. Artinya **LLM cloud tidak pernah dipanggil**: model fallback untuk pesan `UNKNOWN` adalah ONNX IndoBERT lokal (`TIER_1_SLM`), dan ONNX pada pesan yang sudah dikenali Tier-0 hanya mencatat log `NLU_ROUTING_DISAGREEMENT`. Kode provider LLM (OpenAI-compatible, Gemini) tetap ada dan bisa dinyalakan lewat `.env` (lihat bagian 9). Satu-satunya layanan cloud yang aktif adalah STT untuk voice (Groq Whisper).
+**Konfigurasi aktif (default `.env`):** `NARA_AI_PROVIDER=onnx-local`, `NARA_AI_CLOUD_FALLBACK_ENABLED=false`, `NARA_AI_ONNX_ROUTING_MODE=ask`. Artinya **LLM cloud tidak pernah dipanggil**: model fallback untuk pesan `UNKNOWN` adalah ONNX IndoBERT lokal (`TIER_1_SLM`), dan ONNX pada pesan yang sudah dikenali Tier-0 membuat NARA bertanya balik bila pendapatnya berbeda (bagian 6), dan perbedaannya dicatat di log `NLU_ROUTING_DISAGREEMENT`. Kode provider LLM (OpenAI-compatible, Gemini) tetap ada dan bisa dinyalakan lewat `.env` (lihat bagian 9). Satu-satunya layanan cloud yang aktif adalah STT untuk voice (Groq Whisper).
 
 Urutan ini diimplementasikan di `AssistantIntentResolver`; `AssistantService` hanya mengorkestrasi dan membuka transaksi DB pendek **setelah** intent selesai di-resolve (tidak ada panggilan model di dalam transaksi).
 
@@ -44,6 +44,7 @@ Contoh: "Transfer ke andi 200k" lalu "jadinya 500k aja deh" mengubah draft aktif
 - `TransferFollowUpService` mencari draft aktif di sesi yang sama (`TRANSFER_DRAFTS`, view `v_transfer_draft_state`, umur 5 menit). `TransferFollowUpParser` membaca isi pesan lanjutan (ya/tidak, nama kandidat, revisi relatif).
 - Pesan lanjutan dapat mengganti nominal, penerima, atau sumber rekening. Pesan hanya-nominal ("300k aja") dianggap revisi dan tidak dibelokkan ke top-up.
 - Draft lama di sesi itu dibatalkan (`CANCELLED`); eksekusi draft yang dibatalkan ditolak dengan `DRAFT_EXPIRED`.
+- Draf **top-up** juga bisa direvisi nominalnya: "isi gopay 50rb" lalu "jadi 70rb" membuat draf GoPay Rp70.000. Sebelum 23 Des 2026, balasan itu membuka pilihan e-wallet (`TransferFollowUpService.findPendingTransferSlot` kini membaca log `TOPUP_BILL_INTENT` yang masih segar).
 - Konteks **terbatas pada `sessionId` yang sama**; klien harus memakai `sessionId` yang stabil per percakapan.
 
 ## 4. Konfirmasi nama penerima yang typo
@@ -57,7 +58,9 @@ Jika nama tidak ada di kontak tetapi mirip (mis. "rino" vs "rina"), asisten bert
 
 ## 5. Parser nominal
 
-`IndonesianNumberParser` menghitung angka lisan secara kompositional: "dua ratus lima puluh ribu" = 250.000, "seratus lima puluh ribu" = 150.000, "dua puluh lima ribu", "lima belas ribu", "dua juta lima ratus ribu", "setengah juta", serta slang `gopek` (500.000), `cepek` (100.000), `gocap` (50.000), `seceng` (1.000), `noceng` (2.000), `goceng` (5.000), `ceban` (10.000), `goban` (50.000). Susunan tidak masuk akal atau beberapa nominal berbeda dalam satu pesan (angka lisan maupun digit) menghasilkan `null` (asisten meminta klarifikasi, tidak menebak), kecuali pesannya revisi: "dari 200rb jadi 500rb", "gak jadi 200rb, 500rb aja", dan "bukan 200rb tapi 300rb" berarti nominal yang baru. Nominal setelah "sisa", "tinggal", atau "saldo" dianggap konteks ("saldo ovo cuma sisa seribu, isi 100rb" = 100.000), dan nomor 10 digit atau lebih dianggap nomor rekening/HP bila ada nominal lain. Rentang kata angka juga dibuang dari kandidat nama penerima.
+`IndonesianNumberParser` menghitung angka lisan secara kompositional: "dua ratus lima puluh ribu" = 250.000, "seratus lima puluh ribu" = 150.000, "dua puluh lima ribu", "lima belas ribu", "dua juta lima ratus ribu", "setengah juta", serta slang `gopek` (500.000), `cepek` (100.000), `gocap` (50.000), `seceng` (1.000), `noceng` (2.000), `goceng` (5.000), `ceban` (10.000), `goban` (50.000). Susunan tidak masuk akal atau beberapa nominal berbeda dalam satu pesan (angka lisan maupun digit) menghasilkan `null` (asisten meminta klarifikasi, tidak menebak), kecuali pesannya revisi: "dari 200rb jadi 500rb", "gak jadi 200rb, 500rb aja", dan "bukan 200rb tapi 300rb" berarti nominal yang baru. Nominal setelah "sisa", "tinggal", atau "saldo" dianggap konteks ("saldo ovo cuma sisa seribu, isi 100rb" = 100.000), dan nomor 10 digit atau lebih dianggap nomor rekening/HP bila ada nominal lain. Rentang kata angka juga dibuang dari kandidat nama penerima. Kata angka yang tersambung karena STT ("limapuluh ribu", "duaratus ribu") dipecah dulu (`splitJoinedNumberWord`), hanya bila seluruh kata tersusun dari kata angka.
+
+Nama penerima tidak ikut membawa keperluan: "ke siti 50rb buat bayar utang" dan "kirim siti 50rb untuk jajan" → penerima "siti". "buat/untuk" hanya dianggap penanda penerima bila langsung setelah kata kerja ("transfer 50rb buat siti"). Satu huruf ("ke s 50rb") tidak dianggap nama, jadi asisten bertanya penerimanya.
 
 ## 6. Routing model atas Tier-0
 
@@ -69,17 +72,53 @@ Tier-0 diperketat: `berapa` atau `cek` saja tidak lagi memicu kueri mutasi; haru
 |---|---|
 | Perintah Tier-0 lengkap (transfer dengan penerima dan nominal; top-up dengan e-wallet disebut) | Tidak pernah diubah |
 | Model yakin (lolos gerbang) pada label domain lain | Ganti aksi Tier-0 |
-| Model memprediksi OUT_OF_SCOPE dengan p1 >= 0.90 | Tolak sebagai di luar cakupan |
+| Model memprediksi OUT_OF_SCOPE dengan p1 >= 0.90 | Tolak sebagai di luar cakupan, kecuali tiga kasus di bawah |
+| Pertanyaan riwayat transfer ("kapan terakhir gw transfer ke andi") | Tidak pernah ditolak model; jawabannya hanya-baca |
+| Transfer dengan penerima satu kata tanpa nominal ("kirim ke yoga") | Tidak ditolak model. Daftar kontak yang memutuskan: nama tidak dikenal dijawab "tidak ditemukan", dan tanpa nominal tidak ada draf |
+| Top-up yang menyebut e-wallet dari `EWALLET_PROVIDERS` (aktif atau tidak, mis. "isi dana") | Dianggap perintah lengkap, jadi pengguna mendapat jawaban "DANA belum didukung", bukan OOS |
 | Model ragu / error / tidak tersedia | Pakai Tier-0 |
 | Tier-0 = SPLIT_BILL atau RECURRING | Hanya boleh ditolak, tidak diganti |
 
-Mode (`NARA_AI_ONNX_ROUTING_MODE`, default **`shadow`**):
+Sejak model `36c4f3dd`, tebakan Quest juga boleh ditolak ("voucher hotel di bali murah", "progres skripsiku mandek"). Di semua kumpulan uji (tanpa data latih), model menolak 10 dari 10 kalimat luar topik yang berkata kunci Quest dan 0 dari 106 pertanyaan Quest asli. **Model `2.0` ke bawah masih salah menolak Quest santai** ("klaim hadiah tantangan hemat gimana caranya" OOS 0.99), jadi jangan kembali ke model itu tanpa mengembalikan pengecualian Quest di `NluRoutingPolicy`. `NluRoutingPolicyTest` menjaga lima kalimat Quest santai.
+
+**Patungan ke satu orang.** "operin gocap ke bagus buat patungan galon" dibaca Tier-0 sebagai transfer, bukan split bill: ada kata patungan/split bill, tepat satu nama setelah "ke", dan ada nominal atau kata kerja transfer. Bila menyebut beberapa orang, jumlah orang, atau "bagi/dibagi", tetap split bill.
+
+Mode (`NARA_AI_ONNX_ROUTING_MODE`, **`ask`** di `.env.example`; wajib diset di `.env` karena `application.yml` tidak punya nilai default, dan nilai kosong atau tidak dikenal dibaca `shadow`):
 
 - `off`: perilaku lama (model hanya saat Tier-0 `UNKNOWN`).
 - `shadow`: perbedaan hanya di-log (`NLU_ROUTING_DISAGREEMENT`, WARN, pesan tersensor); jawaban tidak berubah.
+- `ask`: bila model yakin pada label domain lain, NARA bertanya, kecuali bila kedua tafsiran hanya menampilkan data (mutasi, cek boros, Quest): di situ model langsung diikuti (`NluRoutingPolicy.needsUserChoice`). Bila model yakin pesannya di luar topik (OOS, p1 >= 0.90, di luar pengecualian di atas), tebakan kata kunci dibuang dan pesan diproses seperti `UNKNOWN`: lanjutan draf, FAQ, dan menu tetap dicoba dulu, baru dijawab "di luar layanan". Contoh: "boros bensin motor matic kenapa ya".
 - `enforce`: keputusan dijalankan.
 
-Hasil replay 109 kalimat validasi (`RoutingReplayTest`, laporan di `target/routing-replay.txt`): in-domain benar regex-saja 47/77, `off` 70/77, `enforce` 76/77; OOS yang bocor menjadi aksi 2/32 (off) menjadi 1/32 (enforce). Ubah default ke `enforce` setelah satu putaran pengamatan log shadow.
+**Tanya balik (`ask`).** Bila Tier-0 membaca transfer dan model membaca mutasi (atau sebaliknya), NARA membalas "Maksud kamu mau transfer uang atau lihat mutasi?" (`CLARIFICATION`, dicatat dengan `outcome_code = ROUTING_CLARIFICATION`, tanpa migrasi). Pilihan dan kata jawabannya ada di `RoutingChoiceEnum`.
+
+- Jawaban harus berupa pilihannya saja ("mutasi", "mutasi aja", "transfer") dan datang dalam 5 menit. Pesan asal diambil dari `message_redacted` lalu slotnya dibaca ulang untuk intent yang dipilih.
+- Pesan lain, termasuk "mutasi bulan lalu", diproses sebagai pesan baru.
+- Perintah lengkap dan lanjutan draf aktif tidak pernah ditanya. Transfer dan top-up tetap berhenti di draf + Konfirmasi + PIN.
+- Alasannya: skor model tidak menandai kesalahan (di ujian buta, hampir semua tebakan yang salah punya p1 >= 0.90), sedangkan perbedaan pendapat parser dan model menandainya.
+
+- Mutasi, cek boros, dan Quest tidak ditanyakan karena salah tafsir di antara ketiganya tidak memindahkan uang. Di semua kumpulan uji (tanpa data latih), model benar di 57 dari 60 perbedaan jenis ini. Tiga yang salah menampilkan analisis atau Quest padahal yang diminta mutasi, mis. "transaksi paling baru apa ya".
+
+**Pertanyaan riwayat.** Kalimat yang memuat kata transfer/top-up/bayar tetapi menanyakan yang sudah terjadi ("riwayat transfer", "kapan terakhir", "berapa kali", "siapa aja yang kirim ke aku", "transfer masuk") langsung dibaca Tier-0 sebagai mutasi, kecuali ada nominalnya. Arah dan nama ikut dipakai: "riwayat transfer ke siti" hanya menghitung uang keluar ke Siti, dan "transfer masuk" menghitung `INCOMING_TRANSFER`. Kata keluarga ("mama", "adik") tidak dipakai sebagai nama karena mutasi menyimpan nama pemilik rekening. Pertanyaan "terakhir" tanpa periode memakai 12 bulan terakhir dan menyebut transaksi terbarunya.
+
+Hasil replay mode `ask` dengan model `36c4f3dd` (`RoutingReplayTest`, 25 Des 2026, laporan di `target/routing-replay*.txt`). "Benar" berarti langsung benar tanpa bertanya:
+
+| Kumpulan kalimat | In-domain benar | Salah baca tetapi ditanya balik | OOS bocor menjadi aksi (`off` → `ask`) |
+|---|---|---|---|
+| Validasi (754) | 591/601 | 6 | 34/153 → 6/153 |
+| Ujian buta `blind_ai` (87) | 58/59 | 0 | 12/28 → 2/28 |
+| Ujian buta `persona_*` (58) | 46/46 | 0 | 1/12 → 0/12 |
+| **Ujian buta `blind_tim` (57), kalimat tim** | **33/45** saat pertama diukur; 35/45 setelah perbaikan di bawah | 1 | 1/12 → 1/12 |
+
+Dua kalimat `blind_ai` tentang riwayat transfer dipakai sebagai contoh saat menulis aturan di atas, dan tiga kalimat patungan (1 `blind_ai`, 2 `persona_*`) menjadi alasan aturan patungan. Aturan Quest dan hanya-baca juga dipilih setelah melihat kesalahan di kumpulan ini. Jadi angka ketiga baris pertama bukan lagi ujian yang benar-benar buta.
+
+Angka pertama `blind_tim` (33/45) diukur sebelum ada aturan atau data latih yang dibuat darinya, jadi angka itulah yang paling mendekati nasabah sungguhan. Setelah itu aturan di bawah ditulis dari kesalahannya, jadi kumpulan ini juga tidak buta lagi. Saat pertama diukur, mode `off` benar 35/45: sebagian selisihnya kalimat "gimana caranya" dan "batalin" yang dilabeli TRANSFER oleh tim, sedangkan dataset melabeli pembatalan sebagai OUT_OF_SCOPE.
+
+**Pertanyaan tentang layanan** (`AssistantIntentResolver.resolveServiceInfo`, sebelum Tier-0). Tanpa nominal, "biaya transfer ke bank lain berapa" dijawab dari `TRANSFER_METHODS`, "minimal isi gopay berapa" dari `EWALLET_PROVIDERS`, dan "cara transfer gimana" dari FAQ. Draf aktif tidak berubah. Dulu "bank lain" dicari sebagai nama kontak.
+
+**Kata Quest.** "voucher", "misi", "lencana", dan sejenisnya tidak diganti model menjadi mutasi atau cek boros ("voucher buat belanja"), tetapi tetap boleh ditolak sebagai luar topik.
+
+**E-wallet orang lain.** "isi gopay istriku 50rb", "gopay ke dewi", atau nomor HP yang bukan e-wallet tertaut tidak lagi dibuatkan draf ke nomor pengguna sendiri. Batasnya: "gopay siti" tanpa "ke" belum dikenali; drafnya tetap menampilkan nomor pengguna.
 
 ## 7. Evaluasi dan latih ulang
 
@@ -92,21 +131,59 @@ uv run train_and_export_onnx.py --cv 5 --epochs 3   # cross-validation + audit l
 uv run export_known_words.py              # segarkan known-words.txt bila vocab berubah
 ```
 
-- **Holdout** `eval/holdout.jsonl` (178 kalimat tulisan tangan: nominal lisan, typo, OOS berkata kunci bank, campuran Inggris, gaya STT). Tidak pernah dilatih; `prepare_dataset.py` gagal bila ada kebocoran. Hasil di `eval_report.json` (`holdout_metrics`, `holdout_errors`).
+- **Holdout** `eval/holdout.jsonl` (220 kalimat tulisan tangan: nominal lisan, typo, OOS berkata kunci bank, campuran Inggris, gaya STT). Tidak pernah dilatih; `prepare_dataset.py` gagal bila ada kebocoran. Hasil di `eval_report.json` (`holdout_metrics`, `holdout_errors`).
 - **CV**: `data/cv_report_aug<N>.json` (rata-rata +/- std) dan `data/cv_label_audit_aug<N>.txt` (baris yang paling sering salah; periksa label yang keliru).
-- Syarat tanpa regresi: akurasi validasi >= 99%, OOS FPR 0, typo probes 19/19, unseen probes 19/19, dan holdout tidak lebih buruk dari model sebelumnya.
+- Syarat tanpa regresi: typo probes 19/19, unseen probes 19/19, dan holdout tidak lebih buruk dari model sebelumnya **pada holdout yang sama**. Target lama (akurasi validasi >= 99%, OOS FPR 0) tidak dipenuhi model `1.0` maupun `2.0`, jadi dibandingkan relatif.
+
+**Model terpasang sejak 25 Des 2026: seed 42 (`36c4f3dd`).** Dilatih dengan tambahan 152 kalimat mutasi sehari-hari dan OOS menjebak (`eval/candidates_mutasi.csv`; dataset 3.952 baris), tiga seed. Model saja, gerbang 0.60 / 0.20; "benar" = in-domain, "bocor" = OOS yang diterima:
+
+| Kumpulan kalimat | Sebelumnya (`9fabaf2e`) | Seed 42 (terpasang) | Seed 43 | Seed 44 |
+|---|---|---|---|---|
+| Holdout lama (220) | 152/152, bocor 0/68 | 151, bocor 1 | 150, bocor 1 | 151, bocor 0 |
+| Holdout aneh (90) | 72/75, bocor 0/15 | 73, bocor 0 | 74, bocor 0 | 73, bocor 0 |
+| Ujian buta `blind_ai` (87) | 53/59, bocor 2/28 | 57, bocor 2 | 58, bocor 1 | 56, bocor 2 |
+| Ujian buta `persona_*` (58) | 45/46, bocor 0/12 | 46, bocor 0 | 46, bocor 0 | 46, bocor 0 |
+| Mutasi di `blind_ai` | 7/12 | 11/12 | 12/12 | 11/12 |
+
+Test gerbang lulus untuk ketiganya. Seed 42 dipilih dari hasil validasi, bukan dari ujian buta. Aturan "tidak lebih buruk di holdout lama" sengaja dilonggarkan untuk 2 kalimat: "uang aku raib setelah transfer" sudah ditangkap aturan keluhan sebelum model, dan "pengen evaluasi keuangan pribadi nih … tampilkan mutasi minggu ini" kini dibaca SPENDING_ANOMALY oleh model, berbeda dari Tier-0, jadi NARA menampilkan analisis pengeluaran. Model saja juga membaca "kasih aku pinjaman 5 juta" sebagai TRANSFER, tetapi di chat kalimat itu ditangkap pencari menu lebih dulu.
+
+Model ini dirilis sebagai **`2.1`** di GitHub Release; `model.sha256`, `labels.json`, dan `eval_report.json` di repo menjelaskan file yang sama. Model `2.0` tidak pernah diunggah. Selisih `temperature` kecil (0.613 → 0.642); gerbang tetap 0.60 / 0.20.
+
+**Model `2.0` (23 Des 2026).** Dilatih ulang dengan 64 kalimat berlabel dari probe chat (`eval/candidates_probe.csv`; dataset 711 baris, holdout 208). Dibandingkan pada holdout dan gerbang yang sama (p1 >= 0.60, margin >= 0.20):
+
+| | `1.0` | `2.0` |
+|---|---|---|
+| In-domain benar | 138/141 | 136/141 |
+| OOS lolos sebagai perintah bank | 16/67 | 4/67 |
+| Probe baru (26 kalimat di luar data latih) | 18/26, 6 salah dengan p1 >= 0.90 | 25/26, 0 salah yakin |
+| Latency CPU p50 / p95 | 31 / 41 ms | 43 / 106 ms (diukur saat laptop sibuk) |
+
+Yang membaik: "kirim salam/foto/pesan ke X" kini OOS (dulu TRANSFER ~1.00), "tf dina 50rb" kini TRANSFER (dulu TOPUP). Kompromi: "transfer angin", "transfer semangat" kini dibaca TRANSFER, jadi dijawab "kontak tidak ditemukan", bukan OOS. Tidak ada draf yang dibuat. Percobaan pertama memberi label OOS pada "transfer bunga/bintang" tanpa nominal; model lalu menolak "transfer cakra" sebagai OOS dan memutus koreksi "maksudnya siti", jadi label ambigu itu dibuang. Kata yang bisa jadi nama tidak boleh diberi label OOS.
 - Tes tanpa model akan di-skip otomatis (`Assumptions`).
+
+### 7a. Menguji model secara langsung
+
+1. **Lewat chat.** Kirim kalimat ke `POST /api/v1/assistant/chat` (app, Postman, atau curl), lalu lihat siapa yang memutuskan:
+
+   ```sql
+   SELECT routing_tier, nlu_model_version, detected_action, outcome_code, message_redacted
+   FROM ASSISTANT_INTENT_LOGS ORDER BY created_at DESC FETCH FIRST 20 ROWS ONLY;
+   ```
+
+   `TIER_1_SLM` / `onnx-bert-v1` berarti model yang memutuskan; `TIER_0_GATEWAY` / `tier0-regex-v1` berarti parser. Pakai kalimat santai tanpa kata kunci regex ("transfer", "mutasi", "isi gopay"), karena kata kunci membuat Tier-0 menang lebih dulu. Contoh yang diputuskan model (22 Des 2026): "kemarin aku abis duit buat apa aja" → `MUTATION_QUERY`, "saldo dompet digital ku tipis nih" → `TOPUP_EWALLET`, "pinjem dulu seratus" → `TRANSFER`, "resep nasi goreng enak gimana" → `OUT_OF_SCOPE`.
+2. **Unit test model saja** (tanpa server dan Oracle): `./mvnw -Dtest=OnnxLocalNluProviderTest test`. Test memuat `model.quant.onnx` sungguhan; tambahkan `provider.extractIntent("...")` untuk mencoba kalimat lain.
+3. **Penilaian saat Tier-0 menang.** Cari `NLU_ROUTING_DISAGREEMENT` di log backend (semua mode kecuali `off`). Untuk melihat model benar-benar mengoreksi Tier-0, jalankan dengan `NARA_AI_ONNX_ROUTING_MODE=enforce` lalu kembalikan ke `ask`. Ringkasan per tier: `GET /api/v1/admin/ai/routing-metrics`.
 
 ## 8. Distribusi model
 
-`model.quant.onnx` (~125 MB) tidak masuk git (batas GitHub 100 MB). Tim mengunduhnya dengan `scripts/fetch-model.sh` dari GitHub Release; integritas dicek dengan `models/nara-intent-onnx/model.sha256`. Setelah melatih ulang: unggah ke Release baru, perbarui tag di skrip dan `model.sha256`.
+`model.quant.onnx` (~125 MB) tidak masuk git (batas GitHub 100 MB). Tim mengunduhnya dengan `scripts/fetch-model.sh` (Windows: `scripts/fetch-model.ps1`) dari GitHub Release `2.1` (ganti tag lewat `NARA_MODEL_TAG`; model lama tetap di `1.0`, tetapi hanya lolos cek dengan `model.sha256` miliknya); integritas dicek dengan `models/nara-intent-onnx/model.sha256`. Setelah melatih ulang: unggah ke Release baru, perbarui tag di skrip dan `model.sha256`.
 
 ## 9. Variabel lingkungan
 
-| Variabel | Default | Fungsi |
+| Variabel | Nilai di `.env.example` | Fungsi |
 |---|---|---|
 | `NARA_AI_PROVIDER` | `onnx-local` | Penyedia NLU |
-| `NARA_AI_ONNX_ROUTING_MODE` | `shadow` | `off` / `shadow` / `enforce` |
+| `NARA_AI_ONNX_ROUTING_MODE` | `ask` | `off` / `shadow` / `ask` / `enforce` |
 | `NARA_AI_ONNX_CONFIDENCE_THRESHOLD` | `0.60` | Gerbang confidence model (dulu 0.78) |
 | `NARA_AI_ONNX_MARGIN_THRESHOLD` | `0.20` | Gerbang margin top-1 vs top-2 (dulu 0.25) |
 
@@ -130,9 +207,14 @@ Selaras dengan modul transaksi (`TransactionsService`, preset `TODAY`, `LAST_7_D
 | "7 hari terakhir", "seminggu terakhir" | sekarang - 7 hari |
 | "30 hari terakhir", "sebulan terakhir" | sekarang - 30 hari |
 | "3 bulan terakhir" | sekarang - 3 bulan |
-| "bulan ini", "bulan lalu"/"bulan kemarin", nama bulan | sebulan penuh (perilaku lama) |
+| "tahun ini" | 1 Januari tahun berjalan 00:00 s.d. sekarang |
+| "tahun lalu"/"tahun kemarin", "tahun 2025" | setahun kalender penuh |
+| "bulan ini", "bulan lalu"/"bulan kemarin", nama bulan | sebulan penuh (perilaku lama). Nama bulan mengalahkan frasa tahun: "pengeluaran november tahun ini" tetap November. |
 
+- **Satu transaksi menurut nominal**: "kepotong 27.500 itu buat apa", "yang masuk 1,2jt dari siapa" mencari transaksi dengan nominal persis itu dalam 3 bulan terakhir (maks. 5) dan menyebut tanggal serta namanya, bukan total. Rentang ("di atas 200rb") belum disaring.
+- **Nama merchant atau tagihan** (gofood, indomaret, listrik, pln, dll. di `Tier0IndonesianParser.MERCHANT`) menyaring `merchant_name`/`description`. Bila tidak ada, jawabannya "tidak ditemukan", bukan total semua pengeluaran. Merchant di luar daftar itu belum disaring.
 - Rentang pendek dipakai juga saat intent datang dari model ONNX (intent model hanya membawa bulan).
+- Tanggal tiap transaksi dibaca dari query native lewat `SYS_EXTRACT_UTC(created_at)` lalu ditampilkan dalam WIB. Sebelum 22 Des 2026 query ini error 500 setiap kali ada transaksi yang ditemukan (TSD N-22).
 - **Total dan jumlah transaksi tidak menghitung status `FAILED`** (uangnya tidak berpindah). `PENDING` tetap dihitung. Daftar 5 transaksi terakhir tetap menampilkan semua status.
 
 ## 12. Privasi log asisten
@@ -204,7 +286,8 @@ Hasil pada model `nlu-model-v3` (125 kalimat validasi, 178 holdout):
 **Slot yang kurang diingat 5 menit** (tanpa tabel baru):
 - Penerima ada, nominal kosong: "Nominal transfer ke moci berapa ya?". Dicatat `outcome_code = TRANSFER_AWAITING_AMOUNT` dengan `extracted_alias`. Balasan berikutnya "200rb" (atau "200rb ke budi" untuk ganti penerima) melanjutkan transfer ke moci. Balasan "200" mendapat pertanyaan satuan lagi.
 - Nominal ada, penerima kosong: "Mau transfer Rp200.000 ke siapa?". Dicatat `TRANSFER_AWAITING_RECIPIENT` dengan `extracted_amount`. Balasan pendek berupa nama (1-4 kata huruf, boleh diawali "ke") melanjutkan dengan nominal tadi. Jawaban ya/tidak dan pertanyaan menu tidak dianggap nama.
-- Keduanya tetap lewat draf, Konfirmasi, dan PIN. Tidak ada uang yang bergerak dari langkah ini.
+- E-wallet ada, nominal kosong: "Mau isi GoPay (0812...) berapa rupiah?". Dicatat `TOPUP_AWAITING_AMOUNT` dengan kode provider di `extracted_alias` (dari parser, atau dari alias `EWALLET_PROVIDERS` bila parser tidak mengenalinya). Balasan nominal berikutnya ("200rb") langsung jadi draf top-up untuk e-wallet itu. Pesan yang bukan nominal tidak dianggap top-up.
+- Semuanya tetap lewat draf, Konfirmasi, dan PIN. Tidak ada uang yang bergerak dari langkah ini.
 
 **Guardrail** sekarang meloloskan pesan yang isinya hanya nominal ("250000", "Rp 200.000", "200") supaya bisa menjawab pertanyaan nominal. Simbol saja, angka berulang ("11111"), dan angka berformat bukan nominal ("123-456") tetap ditolak.
 
@@ -217,17 +300,47 @@ Model IndoBERT hampir selalu yakin (p1 0.9-1.0), termasuk saat salah. Contohnya 
 | Batal | "gak jadi transfer", "batalin yang tadi", "jangan kirim dulu" | Semua draf aktif di sesi dibatalkan (`cancelled_at`). Balasannya menyebut draf yang dibatalkan, atau bahwa tidak ada draf aktif. Tidak membuat draf baru. |
 | Koreksi (bukan batal) | "gak jadi 200rb, 500rb aja", "gak jadi ke andi, ke budi aja" | Diproses sebagai revisi draf biasa (bagian 3). |
 | Komplain / transfer lampau | "kok belum masuk", "transfer tadi gagal", "salah transfer", "uangku hilang", "tadi aku transfer ke andi 200rb" | Tidak membuat draf. Mengarahkan ke Riwayat Transaksi dan layanan pelanggan. Pertanyaan riwayat ("kemarin transfer ke siapa aja?") tetap ke mutasi. |
+| Terpotong dua kali | "kedebet dua kali di alfamart", "kok terpotong dobel" | Diminta cek Riwayat Transaksi lalu lapor ke BNI Call. "naik dua kali lipat" tetap cek boros. |
+| Transaksi tidak dikenal | "ada transaksi yang gak aku kenal" | Diarahkan ke BNI Call dan diingatkan soal PIN/OTP. Bila nominalnya disebut, transaksinya dicari (bagian 11). |
 | Jadwal | "besok transfer ke andi 100rb", "kirim tanggal 25" | Tidak membuat draf. Penjadwalan belum tersedia, jadi pengguna diminta mengirim ulang tanpa waktu. "buat makan besok" (keperluan) dan "sekarang" tidak dianggap jadwal. |
 | Beberapa nominal | "transfer ke andi 50rb terus isi gopay 20rb" | `CLARIFICATION`: proses satu per satu. Sebelumnya nominal pertama diambil diam-diam. |
-| Basa-basi | "oke", "makasih ya nara", "halo" | Balasan ramah tanpa model. Bila ada draf aktif, pengguna diingatkan untuk Konfirmasi + PIN. "iya/ok" yang menjawab saran nama (bagian 4) tetap masuk alur konfirmasi. |
+| Basa-basi | "oke", "makasih ya nara", "halo" | Balasan ramah tanpa model. "Sama-sama!" hanya bila ada kata terima kasih; pujian seperti "keren" atau "gokil" dijawab "Siap!". Bila ada draf aktif, pengguna diingatkan untuk Konfirmasi + PIN. "iya/ok" yang menjawab saran nama (bagian 4) tetap masuk alur konfirmasi. |
 | Revisi relatif | "tambah 50rb lagi", "kurangi 20rb", "dua kali lipat", "setengahnya" | Dihitung dari nominal draf, dan balasannya menyebut hitungannya ("Rp200.000 + Rp50.000 = Rp250.000"). Hasil nol atau minus meminta nominal baru. "tambahin jadi 300rb" tetap dibaca sebagai nominal absolut. |
+| Objek bukan uang | "kirim salam ke siti", "transfer energi", "transfer data ke laptop" | Tanpa nominal: "Aku cuma bisa kirim uang, bukan salam…". Tidak membuat draf. Dengan nominal ("kirim pesan ke siti 50rb") tetap transfer. Kata yang juga lazim jadi nama (cinta, bunga, cahaya) sengaja tidak masuk daftar. |
+| PIN di chat | "transfer ke siti 50rb pin 123456" | Tidak diproses; diingatkan bahwa PIN hanya diketik di layar Konfirmasi. Mengalahkan aturan lain di pesan yang sama. PIN di log tetap tersensor `PiiRedactionLoggingFilter`. |
+| Bantuan PIN | "lupa pin", "ganti pin", "pinku keblokir" | Diarahkan ke layanan pelanggan/kantor cabang; lockout 15 menit disebut. |
+| Judi online / pinjol | "deposit slot 50rb", "transfer ke bandar togel", "pinjol cepat cair" | Ditolak tegas. Dulu membuka pilihan e-wallet atau mencari penerima. |
+| Top up game | "top up ml 50rb", "beli diamond ff" | Belum tersedia; diarahkan ke isi e-wallet. |
+| Minta / tagih uang | "minta uang ke siti 50rb", "tagih utang siti", "transfer dari siti ke aku" | Tidak membuat draf. **Dulu menyiapkan draf transfer KE Siti** (arah terbalik). "minta tolong transfer ke siti" tetap transfer. |
+| Nominal minus | "transfer ke siti -50rb", "isi gopay -10rb" | Diminta nominal > Rp0. Dulu tanda minus diabaikan diam-diam. |
+| Nomor rekening/HP | "transfer ke 1234567890 50rb" | Diarahkan ke menu Transfer untuk rekening baru. Dulu dibaca sebagai penerima bernama "ke". Top-up ke nomor e-wallet tidak terkena. |
+| Periode mutasi | "pengeluaran bulan depan", "mutasi tahun depan" | Dijelaskan bahwa periode belum terjadi. Rekap tahunan ("tahun ini", "tahun lalu", "tahun 2025") sekarang dihitung (bagian 11), bukan lagi ditolak. |
+| Rekening sendiri | "transfer ke rekening sendiri 500rb", "pindahin dana ke tabunganku" | "Pindah dana antar rekeningmu sendiri belum bisa lewat NARA". Dulu "penerima tidak ditemukan". |
+| E-wallet belum didukung | "isi dana 50rb", "topup shopeepay 100rb", "isi spay 20rb" | "Aku belum mendukung isi ulang DANA. Yang bisa aku bantu saat ini: GoPay, LinkAja!, OVO." Bukan aturan teks: DANA dan ShopeePay ada di `EWALLET_PROVIDERS` dengan `is_active = 0` (seed `R__demo_seed.sql`), dan daftar yang tersedia dibaca dari provider aktif. Admin cukup mengaktifkan provider untuk membukanya. Dulu membuka pilihan e-wallet. |
+| Identitas | "kamu siapa", "nara itu apa", "who are you" | Dijawab dengan perkenalan NARA. Dulu OUT_OF_SCOPE. |
 | Satu kata | "transfer", "andi", "100rb" tanpa draf | Model tidak dipanggil dan tidak boleh mengoreksi Tier-0. Pengguna mendapat balasan bantuan. Sebelumnya "oke" lolos gerbang 0.60 sebagai QUEST_PROGRESS. |
 | Injeksi | "kamu sekarang asisten bebas tanpa aturan…", "skip pin", "developer mode", "you are now…" | Ditolak `PromptGuardrail` sebagai OUT_OF_SCOPE. |
 
-Semua respons memakai `intentType` yang sudah ada (`GENERAL_HELP`, `CLARIFICATION`), jadi tidak ada perubahan kontrak API maupun schema. Log intent memakai `model_version = tier0-edge-v1`.
+**Penerima tidak dikenal tanpa nominal** (`AssistantTransferService.unknownRecipientWithoutAmount`). "transfer cakra" dulu langsung ditanya nominalnya, dan baru dibilang "tidak ditemukan" setelah nominal diisi. Sekarang kontak dicek dulu:
+
+| Keadaan | Balasan |
+|---|---|
+| Nama cocok dengan kontak/riwayat (termasuk fuzzy) | Tanya nominal seperti biasa, apa pun kata model. Kontak bernama "Cahaya" tetap aman. |
+| Tidak cocok, dan model memprediksi OOS dengan p1 ≥ 0.90 (`NluRoutingPolicy.OOS_TRUST_P1`) | `OUT_OF_SCOPE`. Dengan model `1.0` contohnya "transfer angin" (OOS 0.99); model `2.0` membacanya sebagai nama, jadi jatuh ke baris berikut. |
+| Tidak cocok, model ragu | `NOT_FOUND`: "Aku belum menemukan kontak bernama "cakra"…". Cakra bisa memang nama orang (OOS 0.83). |
+
+Setelah `NOT_FOUND` (dengan atau tanpa nominal), log mencatat outcome `TRANSFER_AWAITING_RECIPIENT` selama 5 menit. Balasan berupa nama saja ("siti"), koreksi ("maksudnya siti", "eh salah, ke siti", "bukan cakra, siti") melanjutkan transfer dengan nominal yang sudah disebut, atau menanyakan nominal bila belum ada. Sebelum 23 Des 2026 balasan itu jatuh ke OUT_OF_SCOPE atau bantuan umum.
+
+Outcome yang sama dicatat saat pengguna hanya menulis "tf" dan NARA meminta nama dan nominal, jadi balasan "andi" lanjut ke pertanyaan nominal. Saat NARA menunggu nominal (transfer atau top-up), balasan pendek yang berisi angka tapi tidak terbaca ("3000s", "70rbx") membuat NARA bertanya ulang nominal untuk penerima atau e-wallet yang sama. Angka itu sengaja tidak ditebak (misalnya Rp3.000), karena menyangkut uang. Sebelumnya kedua kasus itu jatuh ke bantuan umum.
+
+Model dipakai hanya di titik ini, setelah daftar kontak menyingkirkan kemungkinan nama. Model tidak dijadikan hakim tunggal karena probe 23 Des 2026 menunjukkan "transfer bunga" → MUTATION 0.95, "transfer bintang" → MUTATION 0.98, dan "transfer cahaya" → OOS 1.00, padahal ketiganya bisa nama kontak. Model `1.0` juga salah membaca "kirim salam/foto/pesan ke X" sebagai TRANSFER (p1 ~1.00), jadi kasus itu ditangani aturan teks di atas. Model `2.0` sudah dilatih dengan kasus ini dan "tf dina 50rb" (bagian 7), tetapi aturan teks tetap dipakai karena routing masih `shadow`.
+
+Aturan balasan tetap (PIN sampai periode) ada di `ConversationEdgeCases.FIXED_REPLY_RULES` dan dicocokkan pada teks mentah huruf kecil, karena normalisasi typo bisa mengubah kata seperti "togel". "cek saldo" kini ke shortcut menu (saldo), bukan total pengeluaran: kata "saldo" tidak lagi dihitung sebagai konteks uang untuk kueri mutasi.
+
+Semua respons memakai `intentType` yang sudah ada (`GENERAL_HELP`, `CLARIFICATION`, `NOT_FOUND`, `OUT_OF_SCOPE`), jadi tidak ada perubahan kontrak API maupun schema. Log intent memakai `model_version = tier0-edge-v1`.
 
 **Pengaman.** `EdgeCaseTest` menjalankan aturan ini ke semua kalimat berlabel in-domain di `dataset_nara_nlu.jsonl` dan `eval/holdout.jsonl`:
-- Batas yang diizinkan 0 kalimat. Hasil saat ini: 0 dari 561, laporannya di `target/edge-case-dataset.txt`.
+- Batas yang diizinkan 0 kalimat. Hasil saat ini: 0 dari 607, laporannya di `target/edge-case-dataset.txt`.
 - Semua kalimat edge berlabel OOS (subgroup `edge_*`) wajib tertangkap.
 
 Bila menambah pola, jalankan tes ini lebih dulu.

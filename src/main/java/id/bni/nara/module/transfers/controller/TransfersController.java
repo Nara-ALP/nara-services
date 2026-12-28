@@ -2,6 +2,7 @@ package id.bni.nara.module.transfers.controller;
 
 import id.bni.nara.common.api.ApiResponse;
 import id.bni.nara.common.security.AuthPrincipal;
+import id.bni.nara.common.util.ClientIpResolver;
 import id.bni.nara.module.transfers.model.dto.request.SaveRecipientRequest;
 import id.bni.nara.module.transfers.model.dto.request.TransferExecuteRequest;
 import id.bni.nara.module.transfers.model.dto.request.TransferInquiryRequest;
@@ -88,7 +89,7 @@ public class TransfersController {
             @Valid @RequestBody TransferExecuteRequest executeRequest,
             HttpServletRequest httpServletRequest
     ) {
-        String clientIpAddress = httpServletRequest.getRemoteAddr();
+        String clientIpAddress = ClientIpResolver.resolve(httpServletRequest);
         return ApiResponse.success(transfersService.executeTransfer(
                 authenticatedUser.userId(),
                 idempotencyKey,

@@ -186,13 +186,17 @@ Subjek rate limit dihitung berdasarkan `userId` (jika sudah terautentikasi) atau
 
 ---
 
-### B. Accounts, Promos & Growth (4 Endpoint)
+### B. Accounts, Promos & Growth (6 Endpoint)
 | Method | Path | Auth | Ringkasan |
 |---|---|---|---|
 | `GET` | `/api/v1/accounts` | Bearer | Daftar rekening nasabah (`id`, `maskedAccountNumber`, `effectiveBalance`, `cardTheme`) |
-| `GET` | `/api/v1/ewallets/summary` | Bearer | Ringkasan e-wallet tertaut (`providerCode`, `isLinked`, `balance`) |
+| `GET` | `/api/v1/ewallets/summary` | Bearer | Ringkasan e-wallet milik nasabah (`id`, `providerCode`, `isLinked`, `balance`, `maskedPhoneNumber`), lalu provider aktif di `EWALLET_PROVIDERS` yang belum punya akun milik nasabah sebagai item belum tertaut (`id = null`, `isLinked = false`, `balance = null`) |
+| `POST` | `/api/v1/ewallets/{providerCode}/link` | Bearer | Tautkan e-wallet milik nasabah (set `is_linked = 1`); balasan `EwalletSummaryItem`. Nomor HP (`^08\d{8,11}$`) wajib bila belum ada nomor e-wallet lain (`400`); provider tak dikenal/nonaktif `404`; dua request link bersamaan `409` |
+| `POST` | `/api/v1/ewallets/{providerCode}/unlink` | Bearer | Putuskan sambungan e-wallet (set `is_linked = 0`, idempoten); balasan `EwalletSummaryItem` dengan `balance = null` |
 | `GET` | `/api/v1/promos?placement=prelogin\|dashboard` | Publik | Daftar promo |
 | `GET` | `/api/v1/growth/overview` | Bearer | Portofolio & katalog produk tabungan/investasi Growth |
+
+> Tautkan e-wallet bekerja pada `userId` dari JWT. Provider harus aktif di `EWALLET_PROVIDERS`; jika tidak, `404 NARA-4005`. Jika baris `EWALLET_ACCOUNTS` untuk provider itu sudah ada, baris itu diberi `is_linked = 1` (idempoten). Jika belum ada, backend membuat baris baru yang langsung tertaut: nomor HP dari body opsional `{ "phoneNumber": "08…" }` (pola `^08\d{8,11}$`), atau nomor pada e-wallet lain milik nasabah (urutan sama dengan `/ewallets/summary`). Tanpa nomor sama sekali atau format salah → `400 NARA-4000`. Putuskan sambungan hanya mengubah `is_linked` menjadi `0` pada baris milik nasabah (saldo tersimpan tetap ada dan tampil lagi setelah disambungkan ulang); tidak ada baris → `404 NARA-4005`. Eksekusi top-up menolak e-wallet yang sudah tidak tersambung. Verifikasi di aplikasi provider masih di-mock di mobile. `maskedPhoneNumber` berbentuk `0812****1111`. Top-up e-wallet lewat asisten hanya memakai akun dengan `isLinked = true`.
 
 ---
 
@@ -255,12 +259,15 @@ Subjek rate limit dihitung berdasarkan `userId` (jika sudah terautentikasi) atau
 | `POST` | `/api/v1/assistant/chat` | Bearer | Chat NLU (`sessionId` ≤ 64, `message` ≤ 500 karakter, opsional `preferredSourceAccountId` ≤ 64, `selectedOptionId` ≤ 64, `intentHint`) (30 req/m) |
 | `POST` | `/api/v1/assistant/voice/transcribe` | Bearer (`multipart/form-data`) | Transkripsi audio stateless di RAM (`audio`, `sessionId`, `durationSec`) (10 req/m) |
 | `POST` | `/api/v1/assistant/voice` | Bearer (`multipart/form-data`) | One-step STT + NLU (`audio`, `sessionId`, `durationSec`, `preferredSourceAccountId`) (10 req/m) |
+| `POST` | `/api/v1/assistant/topup-bill/inquiry` | Bearer | Draf top-up e-wallet dari form tanpa chat (`ewalletAccountId`, `sourceAccountId`, `amount`); balasan `AssistantChatResponse` dengan aturan sama seperti chat (`TOPUP_BILL_INTENT` berisi `inquiryToken` 5 menit, atau `INSUFFICIENT_BALANCE` / `NOT_FOUND`). `sourceAccountId` bukan milik nasabah atau tidak aktif → `403` (tidak diganti diam-diam ke rekening utama) (40 req/m) |
 | `POST` | `/api/v1/assistant/topup-bill/execute` | Bearer + `Idempotency-Key` | Eksekusi top-up e-wallet atomik (`intentId`, `inquiryToken`, `optionId`, `sourceAccountId`, `amount`, `pin`) (15 req/m) |
 
 **Daftar `payload.kind` pada `AssistantChatResponse`:**
 `TRANSFER_INTENT`, `DISAMBIGUATION`, `NOT_FOUND`, `INSUFFICIENT_BALANCE`, `TOPUP_BILL_INTENT`, `TOPUP_BILL_MULTI`, `MUTATION_QUERY`, `SPENDING_ANOMALY`, `QUEST_PROGRESS`, `NAVIGATION` (atau `null` untuk jawaban chat informasional).
 
 > `NAVIGATION` (`intentType` sama): `{ "kind": "NAVIGATION", "shortcuts": [{ "id": "CREDIT_CARD", "label": "Kartu Kredit" }] }`, maks. 3 item. `id` yang mungkin: `CREDIT_CARD`, `ACCOUNTS`, `PORTFOLIO`, `PENSION`, `TRANSACTION_HISTORY`, `RECAP_SETTINGS`, `FINANCIAL_RECAP`, `QRIS`, `NEW_RECIPIENT`, `RECIPIENTS`, `REWARDS`, `WRAPPED`, `PROFILE`. Untuk fitur yang belum tersedia, `intentType = NAVIGATION` dengan `payload = null` dan `replyText` menjelaskannya. Klien wajib mengabaikan `id` yang tidak dikenal.
+
+> `NOT_FOUND`: `{ "kind": "NOT_FOUND", "queryName": "...", "ewalletProviderCode": "OVO" | null, "ewalletProviderName": "OVO" | null }`. Dua field `ewalletProvider*` hanya terisi saat top-up ke provider aktif yang belum tertaut di akun nasabah; klien menawarkan tombol Sambungkan ke `POST /ewallets/{providerCode}/link`.
 
 > `DISAMBIGUATION` juga dipakai untuk konfirmasi nama penerima yang mirip (typo); balas dengan teks "ya"/nama kandidat atau `selectedOptionId`. Revisi draft ("jadinya 500k aja") dan konfirmasi hanya bekerja dalam `sessionId` yang sama. Detail: [NLU_ASSISTANT.md](./NLU_ASSISTANT.md).
 
@@ -299,6 +306,25 @@ Subjek rate limit dihitung berdasarkan `userId` (jika sudah terautentikasi) atau
 | `POST` | `/api/v1/assistant/quests/{questId}/claim` | Bearer | Klaim reward quest yang sudah memenuhi target |
 | `POST` | `/api/v1/assistant/vouchers/{voucherId}/redeem` | Bearer | Tandai voucher sebagai `USED` |
 | `PUT` | `/api/v1/assistant/profile/badges` | Bearer | Update maksimal 3 `pinnedBadgeIds` |
+
+**Aturan periode quest** (semua dihitung backend, aplikasi cukup membaca `claimable` dan `status`):
+
+| Kasus | Hasil |
+|---|---|
+| `accept` quest yang `expiresAt`-nya sudah lewat | `422` `NARA-4000` "Quest ini sudah berakhir dan tidak bisa diterima lagi." |
+| `accept` quest `SPEND_CAP` | `currentSpend` diisi dari transaksi sukses kategori itu sejak quest diterbitkan (`created_at`), tidak pernah diturunkan. Menerima di hari terakhir tidak menghapus pengeluaran sebelumnya. |
+| Progres dari transaksi setelah `expiresAt` | Tidak dihitung (`SPEND_CAP` maupun `ACTION_COUNT`) |
+| `claim` `SPEND_CAP` sebelum `expiresAt` | `422` "Quest hemat baru bisa diklaim setelah periodenya berakhir (dd MMM yyyy)." |
+| `claim` `SPEND_CAP` setelah `expiresAt` | Pengeluaran periode dihitung ulang dari `v_all_transactions`; `≤ targetLimit` → sukses, `>` → `422` "Pengeluaran sudah melebihi batas hemat quest ini." |
+| `claim` `ACTION_COUNT` | Sukses bila `currentCount ≥ targetCount`, termasuk setelah `expiresAt` |
+| `claim` kedua kali | `409` `NARA-4006` |
+| `redeem` voucher yang `expiresAt`-nya lewat | `422` "Voucher ini sudah kedaluwarsa." |
+
+**Field quest di `GET /rewards`** (juga di payload chat `QUEST_PROGRESS` / `SPENDING_ANOMALY`): `id, categoryCode, title, description, targetLimit, currentSpend, remainingDays, rewardBadgeTitle, rewardVoucherTitle, rewardDiscountAmount, status, questType, targetCount, currentCount, claimable`.
+
+- `claimable` (boolean): `true` bila tombol Klaim akan berhasil sekarang.
+- `status` bisa bernilai `EXPIRED` (hanya di response, tidak disimpan di DB): periode sudah lewat dan quest tidak bisa diklaim (belum diterima, melebihi batas, atau target tidak tercapai).
+- Voucher: `status` bisa bernilai `EXPIRED` untuk voucher `AVAILABLE` yang sudah lewat masa berlaku; `expiryLabel` menjadi "Kedaluwarsa dd MMM yyyy".
 
 ---
 

@@ -4,9 +4,8 @@ import id.bni.nara.common.constants.CurrencyCodeEnum;
 import id.bni.nara.common.util.AccountMaskingUtil;
 import id.bni.nara.common.util.CryptoHashUtil;
 import id.bni.nara.common.util.WibTimeUtil;
-import id.bni.nara.module.accounts.model.constants.AccountStatusEnum;
 import id.bni.nara.module.accounts.model.entity.Account;
-import id.bni.nara.module.accounts.repository.AccountRepository;
+import id.bni.nara.module.accounts.service.AccountBalanceService;
 import id.bni.nara.module.auth.service.PinVerificationService;
 import id.bni.nara.module.gamification.service.QuestSyncService;
 import id.bni.nara.module.notification.model.constants.NotificationEventTypeEnum;
@@ -60,7 +59,7 @@ public class TransfersService {
     private final TransferMethodRepository transferMethodRepository;
     private final TransferDraftRepository transferDraftRepository;
     private final TransferRepository transferRepository;
-    private final AccountRepository accountRepository;
+    private final AccountBalanceService accountBalanceService;
     private final PinVerificationService pinVerificationService;
     private final QuestSyncService questSyncService;
     private final TransferRecipientService transferRecipientService;
@@ -224,10 +223,8 @@ public class TransfersService {
         BigDecimal totalDebitAmount = executeRequest.amount().add(adminFee);
         ensureSufficientBalance(sourceAccount.getEffectiveBalance(), totalDebitAmount);
 
-        BigDecimal remainingBalance = sourceAccount.getEffectiveBalance().subtract(totalDebitAmount);
-        sourceAccount.setEffectiveBalance(remainingBalance);
-        sourceAccount.setUpdatedAt(executedAt);
-        accountRepository.save(sourceAccount);
+        BigDecimal remainingBalance = accountBalanceService.debitLockedAccount(
+                sourceAccount, totalDebitAmount, executedAt);
 
         Transfer transfer = persistTransferRecord(
                 userId,
@@ -302,6 +299,12 @@ public class TransfersService {
                 .filter(method -> isHomeBank || !TransferMethodCodeEnum.INTERNAL.name().equals(method.getMethodCode()))
                 .map(transferMapper::toTransferMethodOptionDto)
                 .toList();
+    }
+
+    /** Active methods with their fee and per-transaction limits, cheapest first. */
+    @Transactional(readOnly = true)
+    public List<TransferMethod> findActiveMethods() {
+        return transferMethodRepository.findByIsActiveOrderByFeeAmountAsc(TransferFlagEnum.ACTIVE.getValue());
     }
 
     @Transactional(readOnly = true)
@@ -394,11 +397,11 @@ public class TransfersService {
     }
 
     private Account lockOwnedSourceAccount(String sourceAccountId, String userId) {
-        Account account = accountRepository.findByIdAndUserIdForUpdate(sourceAccountId, userId)
-                .orElseThrow(() -> accountRepository.findById(sourceAccountId).isPresent()
+        Account account = accountBalanceService.lockOwnedAccount(sourceAccountId, userId)
+                .orElseThrow(() -> accountBalanceService.accountExists(sourceAccountId)
                         ? TransferErrorEnum.SOURCE_ACCOUNT_FORBIDDEN.toException()
                         : TransferErrorEnum.SOURCE_ACCOUNT_NOT_FOUND.toException());
-        if (!AccountStatusEnum.ACTIVE.name().equals(account.getStatus())) {
+        if (!account.isActiveAccount()) {
             throw TransferErrorEnum.SOURCE_ACCOUNT_INACTIVE.toException();
         }
         return account;

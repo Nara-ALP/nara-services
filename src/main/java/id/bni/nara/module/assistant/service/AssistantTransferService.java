@@ -4,6 +4,9 @@ import id.bni.nara.common.util.IdrFormatter;
 import id.bni.nara.module.accounts.model.constants.AccountStatusEnum;
 import id.bni.nara.module.accounts.model.entity.Account;
 import id.bni.nara.module.accounts.repository.AccountRepository;
+import id.bni.nara.module.assistant.ai.AiProviderRouter;
+import id.bni.nara.module.assistant.ai.NluRoutingPolicy;
+import id.bni.nara.module.assistant.ai.OnnxLocalNluProvider;
 import id.bni.nara.module.assistant.mapper.AssistantMapper;
 import id.bni.nara.module.assistant.model.constants.AssistantErrorEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantIntentOutcomeEnum;
@@ -21,14 +24,18 @@ import id.bni.nara.module.assistant.model.dto.response.AssistantInsufficientBala
 import id.bni.nara.module.assistant.model.dto.response.AssistantPayload;
 import id.bni.nara.module.assistant.model.dto.response.AssistantTransferPayload;
 import id.bni.nara.module.assistant.parser.RecipientSlotResolver;
+import id.bni.nara.module.assistant.parser.Tier0IndonesianParser;
 import id.bni.nara.module.assistant.support.AssistantSourceAccountSelector;
 import id.bni.nara.module.assistant.validator.TransferAmountRiskEvaluator;
 import id.bni.nara.module.transfers.model.constants.TransferMethodCodeEnum;
+import id.bni.nara.module.transfers.model.constants.TransferStatusEnum;
 import id.bni.nara.module.transfers.model.dto.response.TransferInquiryDataDto;
 import id.bni.nara.module.transfers.repository.RecipientRepository;
+import id.bni.nara.module.transfers.repository.TransferRepository;
 import id.bni.nara.module.transfers.repository.projection.RecipientWithBankProjection;
 import id.bni.nara.module.transfers.service.TransfersService;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -41,9 +48,9 @@ import java.util.Optional;
 import java.util.function.BiConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 @Service
-@RequiredArgsConstructor
 public class AssistantTransferService {
 
     private static final String REVISION_CHANGE_DELIMITER = ", ";
@@ -56,6 +63,56 @@ public class AssistantTransferService {
     private final TransfersService transfersService;
     private final TransferAmountRiskEvaluator transferAmountRiskEvaluator;
     private final AssistantMapper assistantMapper;
+    private final AiProviderRouter aiProviderRouter;
+    private final TransferRepository transferRepository;
+
+    @Autowired
+    public AssistantTransferService(
+            RecipientRepository recipientRepository,
+            AccountRepository accountRepository,
+            RecipientSlotResolver recipientSlotResolver,
+            TransfersService transfersService,
+            TransferAmountRiskEvaluator transferAmountRiskEvaluator,
+            AssistantMapper assistantMapper,
+            AiProviderRouter aiProviderRouter,
+            TransferRepository transferRepository
+    ) {
+        this.recipientRepository = recipientRepository;
+        this.accountRepository = accountRepository;
+        this.recipientSlotResolver = recipientSlotResolver;
+        this.transfersService = transfersService;
+        this.transferAmountRiskEvaluator = transferAmountRiskEvaluator;
+        this.assistantMapper = assistantMapper;
+        this.aiProviderRouter = aiProviderRouter;
+        this.transferRepository = transferRepository;
+    }
+
+    public AssistantTransferService(
+            RecipientRepository recipientRepository,
+            AccountRepository accountRepository,
+            RecipientSlotResolver recipientSlotResolver,
+            TransfersService transfersService,
+            TransferAmountRiskEvaluator transferAmountRiskEvaluator,
+            AssistantMapper assistantMapper,
+            AiProviderRouter aiProviderRouter
+    ) {
+        this(recipientRepository, accountRepository, recipientSlotResolver, transfersService,
+                transferAmountRiskEvaluator, assistantMapper, aiProviderRouter, null);
+    }
+
+    /** Fees and limits as configured in TRANSFER_METHODS, for "biaya transfer ke bank lain berapa". */
+    public Optional<AssistantChatResponse> describeFees() {
+        String methods = transfersService.findActiveMethods().stream()
+                .map(method -> AssistantReplyMessageEnum.TRANSFER_FEE_ITEM.format(
+                        // Some names already carry the fee ("Transfer BI Fast (Rp2.500)").
+                        method.getMethodName().replaceFirst("\\s*\\(.*\\)$", ""),
+                        method.getFeeAmount().signum() == 0 ? "gratis" : IdrFormatter.formatIdr(method.getFeeAmount().longValue()),
+                        IdrFormatter.formatIdr(method.getMinAmount().longValue()),
+                        IdrFormatter.formatIdr(method.getMaxAmount().longValue())))
+                .collect(Collectors.joining("; "));
+        return methods.isEmpty() ? Optional.empty() : Optional.of(AssistantChatResponse.textOnly(null,
+                AssistantIntentTypeEnum.GENERAL_HELP, AssistantReplyMessageEnum.TRANSFER_FEE_INFO.format(methods)));
+    }
 
     @Transactional
     public AssistantChatResponse handleTransferIntent(
@@ -81,6 +138,8 @@ public class AssistantTransferService {
         }
 
         if (isBlank(recipientQuery) && !isPositiveAmount(amount)) {
+            // "tf" alone: a reply of just "andi" then continues this transfer.
+            persistIntentNow.accept(AssistantIntentOutcomeEnum.TRANSFER_AWAITING_RECIPIENT.name(), null);
             return clarificationResponse(
                     intentId,
                     AssistantReplyMessageEnum.TRANSFER_ASK_RECIPIENT_AND_AMOUNT.getTemplate()
@@ -93,6 +152,29 @@ public class AssistantTransferService {
                     AssistantReplyMessageEnum.TRANSFER_ASK_RECIPIENT_FOR_AMOUNT.format(IdrFormatter.formatIdr(amount)));
         }
         if (!isPositiveAmount(amount)) {
+            RecipientLookupResult lookup = findRecipientMatchesWithFuzzyFallback(userId, recipientQuery, chatRequest.message());
+            if (lookup.matches().isEmpty()) {
+                return unknownRecipientWithoutAmount(intentId, recipientQuery, chatRequest.message(), persistIntentNow);
+            }
+            if (!lookup.fuzzy() && lookup.matches().size() == 1
+                    && Tier0IndonesianParser.isRepeatIntent(chatRequest.message())) {
+                RecipientWithBankProjection target = lookup.matches().getFirst();
+                Optional<Long> repeatedAmount = findLastSuccessfulTransferAmount(userId, target);
+                if (repeatedAmount.isPresent()) {
+                    AssistantChatResponse draft = prepareTransferDraftResponse(
+                            userId,
+                            intentId,
+                            chatRequest.preferredSourceAccountId(),
+                            target,
+                            repeatedAmount.get(),
+                            persistIntentNow
+                    );
+                    return draft.isIntentType(AssistantIntentTypeEnum.TRANSFER_INTENT)
+                            ? draft.withReplyText(AssistantReplyMessageEnum.TRANSFER_REPEAT_DRAFT_READY.format(
+                                    target.getAccountHolderName(), IdrFormatter.formatIdr(repeatedAmount.get())))
+                            : draft;
+                }
+            }
             persistIntentNow.accept(AssistantIntentOutcomeEnum.TRANSFER_AWAITING_AMOUNT.name(), null);
             return clarificationResponse(intentId, askAmountReply(recipientQuery, chatRequest.message()));
         }
@@ -109,7 +191,7 @@ public class AssistantTransferService {
             return resolution.earlyResponse();
         }
         if (resolution.recipient() == null) {
-            return notFoundRecipientResponse(intentId, recipientQuery);
+            return notFoundRecipientResponse(intentId, recipientQuery, persistIntentNow);
         }
 
         return prepareTransferDraftResponse(
@@ -247,7 +329,7 @@ public class AssistantTransferService {
             return RecipientResolutionResult.resolved(matchedRecipients.getFirst());
         }
         if (failOnNotFound) {
-            return RecipientResolutionResult.earlyResponse(notFoundRecipientResponse(intentId, recipientQuery));
+            return RecipientResolutionResult.earlyResponse(notFoundRecipientResponse(intentId, recipientQuery, persistIntentNow));
         }
         return RecipientResolutionResult.unresolved();
     }
@@ -308,6 +390,24 @@ public class AssistantTransferService {
                 extremeWarning.isPresent(),
                 extremeWarning.orElse(null)
         );
+    }
+
+    private Optional<Long> findLastSuccessfulTransferAmount(String userId, RecipientWithBankProjection recipient) {
+        if (transferRepository == null || recipient == null) {
+            return Optional.empty();
+        }
+        List<BigDecimal> amounts = transferRepository.findRecentSuccessfulTransferAmountsToRecipient(
+                userId,
+                TransferStatusEnum.SUCCESS.name(),
+                recipient.getId(),
+                recipient.getAccountHolderName(),
+                PageRequest.of(0, 1)
+        );
+        if (amounts == null || amounts.isEmpty() || amounts.getFirst() == null) {
+            return Optional.empty();
+        }
+        long val = amounts.getFirst().longValue();
+        return val > 0 ? Optional.of(val) : Optional.empty();
     }
 
     private Optional<RecipientWithBankProjection> findExplicitlySelectedRecipient(String userId, String selectedOptionId) {
@@ -498,7 +598,32 @@ public class AssistantTransferService {
         );
     }
 
-    private AssistantChatResponse notFoundRecipientResponse(String intentId, String query) {
+    /**
+     * "transfer energi", "transfer cakra": the word after the verb matches no contact, so asking for an amount
+     * is pointless. The model decides only here, after the contact list has ruled out a name (a contact called
+     * "Cahaya" never reaches this point, whatever the model thinks of the word).
+     */
+    private AssistantChatResponse unknownRecipientWithoutAmount(
+            String intentId, String query, String message, BiConsumer<String, AssistantPayload> persistIntentNow) {
+        boolean modelSaysOutOfScope = aiProviderRouter.onnxAnalysisForRouting(message)
+                .map(OnnxLocalNluProvider.Analysis::detail)
+                .filter(d -> "OUT_OF_SCOPE".equals(d.rawLabel()) && d.p1() >= NluRoutingPolicy.OOS_TRUST_P1)
+                .isPresent();
+        if (modelSaysOutOfScope) {
+            return AssistantChatResponse.of(intentId, AssistantIntentTypeEnum.OUT_OF_SCOPE,
+                    AssistantReplyMessageEnum.OUT_OF_SCOPE.getTemplate(), null);
+        }
+        // Remembered for 5 minutes, so "maksudnya siti" picks the transfer up with the right name.
+        persistIntentNow.accept(AssistantIntentOutcomeEnum.TRANSFER_AWAITING_RECIPIENT.name(), null);
+        return AssistantChatResponse.of(intentId, AssistantIntentTypeEnum.NOT_FOUND,
+                AssistantReplyMessageEnum.TRANSFER_RECIPIENT_UNKNOWN_NO_AMOUNT.format(query),
+                assistantMapper.toNotFoundPayload(query));
+    }
+
+    private AssistantChatResponse notFoundRecipientResponse(
+            String intentId, String query, BiConsumer<String, AssistantPayload> persistIntentNow) {
+        // Keeps the amount for 5 minutes, so a reply of just the correct name finishes the draft.
+        persistIntentNow.accept(AssistantIntentOutcomeEnum.TRANSFER_AWAITING_RECIPIENT.name(), null);
         return AssistantChatResponse.of(
                 intentId,
                 AssistantIntentTypeEnum.NOT_FOUND,

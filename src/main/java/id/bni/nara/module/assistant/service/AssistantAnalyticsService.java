@@ -1,5 +1,6 @@
 package id.bni.nara.module.assistant.service;
 
+import id.bni.nara.common.util.CategoryMetaCatalog;
 import id.bni.nara.common.util.IdrFormatter;
 import id.bni.nara.common.util.WibTimeUtil;
 import id.bni.nara.module.assistant.mapper.AssistantMapper;
@@ -13,6 +14,7 @@ import id.bni.nara.module.assistant.model.dto.response.AssistantMutationQueryPay
 import id.bni.nara.module.assistant.model.dto.response.AssistantQuestProgressPayload;
 import id.bni.nara.module.assistant.model.dto.response.AssistantSpendingAnomalyPayload;
 import id.bni.nara.module.assistant.model.dto.response.SpendingAnomalyItemDto;
+import id.bni.nara.module.assistant.parser.Tier0IndonesianParser;
 import id.bni.nara.module.assistant.parser.Tier0IndonesianParser.ParsedMutationCriteria;
 import id.bni.nara.module.assistant.repository.CategoryMonthlyBaselineRepository;
 import id.bni.nara.module.gamification.model.dto.response.BadgeItemDto;
@@ -36,8 +38,11 @@ import java.time.YearMonth;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -46,6 +51,12 @@ public class AssistantAnalyticsService {
     private static final BigDecimal PERCENT_MULTIPLIER = BigDecimal.valueOf(100);
     private static final int BASELINE_WINDOW_MONTHS = 4;
     private static final int PERCENTAGE_SCALE = 1;
+    private static final Pattern COMPARISON_QUERY = Pattern.compile(
+            "(?i)\\b(?:vs|versus|dibanding(?:kan)?|banding(?:in|kan)?|lebih\\s+(?:boros|besar|banyak|hemat|kecil)\\s+dari)\\b");
+    private static final Pattern TOP_SPEND_QUERY = Pattern.compile(
+            "(?i)\\b(?:terbesar|paling\\s+(?:besar|banyak|gede|nyedot|boros)|top\\s*3|pos\\s+terbesar)\\b");
+    private static final Pattern QUEST_COACH_QUERY = Pattern.compile(
+            "(?i)\\b(?:dekat\\s+selesai|paling\\s+dekat|kurang\\s+berapa\\s+xp|sisa\\s+xp|naik\\s+level|rekomendasi|siap\\s+(?:di)?klaim|klaim)\\b");
 
     private final AccountLedgerEntryRepository accountLedgerEntryRepository;
     private final CategoryMonthlyBaselineRepository categoryMonthlyBaselineRepository;
@@ -53,13 +64,32 @@ public class AssistantAnalyticsService {
     private final GamificationService gamificationService;
     private final AssistantMapper assistantMapper;
 
+    public static boolean needsExtraMutationInsight(String rawMessage) {
+        return rawMessage != null && !rawMessage.isBlank()
+                && (COMPARISON_QUERY.matcher(rawMessage).find() || TOP_SPEND_QUERY.matcher(rawMessage).find()
+                || Tier0IndonesianParser.isLastTimeQuestion(rawMessage));
+    }
+
     @Transactional(readOnly = true)
     public AssistantChatResponse handleMutationQuery(
             String userId,
             String intentId,
             ParsedMutationCriteria criteria
     ) {
+        return handleMutationQuery(userId, intentId, criteria, null);
+    }
+
+    @Transactional(readOnly = true)
+    public AssistantChatResponse handleMutationQuery(
+            String userId,
+            String intentId,
+            ParsedMutationCriteria criteria,
+            String rawMessage
+    ) {
         MutationQueryFilter filter = assistantMapper.toMutationQueryFilter(userId, criteria);
+        if (criteria.exactAmount() != null) {
+            return handleAmountLookup(intentId, criteria, filter);
+        }
 
         MutationAggregateProjection aggregate = accountLedgerEntryRepository.findMutationAggregate(
                 filter.userId(),
@@ -98,11 +128,40 @@ public class AssistantAnalyticsService {
                 .map(assistantMapper::toCategoryTransactionItemDto)
                 .toList();
 
-        String reply = buildMutationReply(criteria, totalAmount, transactionCount);
+        StringBuilder reply = new StringBuilder(buildMutationReply(criteria, totalAmount, transactionCount));
+        appendComparisonInsightIfRequested(reply, userId, criteria, filter, totalAmount, rawMessage);
+        appendTopCategoriesInsightIfRequested(reply, userId, criteria, rawMessage);
+        if (Tier0IndonesianParser.isLastTimeQuestion(rawMessage) && !topTransactions.isEmpty()) {
+            CategoryTransactionItemDto newest = topTransactions.getFirst();
+            reply.append(' ').append(AssistantReplyMessageEnum.ANALYTICS_LAST_TRANSACTION.format(
+                    newest.dateLabel(), newest.subtitle(), IdrFormatter.formatIdr(newest.amount())));
+        }
+
         AssistantMutationQueryPayload payload = assistantMapper.toMutationQueryPayload(
                 criteria, totalAmount, transactionCount, topTransactions
         );
-        return AssistantChatResponse.of(intentId, AssistantIntentTypeEnum.MUTATION_QUERY, reply, payload);
+        return AssistantChatResponse.of(intentId, AssistantIntentTypeEnum.MUTATION_QUERY, reply.toString(), payload);
+    }
+
+    private AssistantChatResponse handleAmountLookup(
+            String intentId, ParsedMutationCriteria criteria, MutationQueryFilter filter) {
+        List<CategoryTransactionItemDto> matches = accountLedgerEntryRepository.findLatestTransactionsByAmount(
+                        filter.userId(), filter.entryType(), BigDecimal.valueOf(criteria.exactAmount()), filter.startInclusive())
+                .stream()
+                .map(assistantMapper::toCategoryTransactionItemDto)
+                .toList();
+        String amount = IdrFormatter.formatIdr(criteria.exactAmount());
+        String kind = criteria.categoryLabel().toLowerCase(Locale.ROOT);
+        String reply = matches.isEmpty()
+                ? AssistantReplyMessageEnum.ANALYTICS_AMOUNT_NOT_FOUND.format(kind, amount, criteria.periodLabel())
+                : AssistantReplyMessageEnum.ANALYTICS_AMOUNT_FOUND.format(kind, amount, criteria.periodLabel(),
+                        matches.stream().map(t -> t.dateLabel() + ", " + t.subtitle()).collect(Collectors.joining("; ")));
+        if (!criteria.isIncomeQuery()) {
+            reply += " " + AssistantReplyMessageEnum.ANALYTICS_UNRECOGNIZED_HINT.getTemplate();
+        }
+        long total = matches.stream().mapToLong(CategoryTransactionItemDto::amount).sum();
+        return AssistantChatResponse.of(intentId, AssistantIntentTypeEnum.MUTATION_QUERY, reply,
+                assistantMapper.toMutationQueryPayload(criteria, total, matches.size(), matches));
     }
 
     @Transactional(readOnly = true)
@@ -146,8 +205,17 @@ public class AssistantAnalyticsService {
         return AssistantChatResponse.of(intentId, AssistantIntentTypeEnum.SPENDING_ANOMALY, reply, payload);
     }
 
+    public static boolean needsQuestCoachHint(String rawMessage) {
+        return rawMessage != null && !rawMessage.isBlank() && QUEST_COACH_QUERY.matcher(rawMessage).find();
+    }
+
     @Transactional(readOnly = true)
     public AssistantChatResponse handleQuestProgress(String userId, String intentId) {
+        return handleQuestProgress(userId, intentId, null);
+    }
+
+    @Transactional(readOnly = true)
+    public AssistantChatResponse handleQuestProgress(String userId, String intentId, String rawMessage) {
         RewardsWalletDataDto rewardsWallet = gamificationService.getRewardsWallet(userId);
         int unlockedBadgeCount = (int) rewardsWallet.badges().stream()
                 .filter(BadgeItemDto::unlocked)
@@ -156,16 +224,128 @@ public class AssistantAnalyticsService {
                 .filter(voucher -> AssistantGamificationStatusEnum.VOUCHER_AVAILABLE.matches(voucher.status()))
                 .count();
 
-        String reply = AssistantReplyMessageEnum.ANALYTICS_QUEST_PROGRESS_SUMMARY.format(
+        StringBuilder reply = new StringBuilder(AssistantReplyMessageEnum.ANALYTICS_QUEST_PROGRESS_SUMMARY.format(
                 rewardsWallet.profile().level(),
                 rewardsWallet.profile().xp(),
                 unlockedBadgeCount,
                 availableVoucherCount
-        );
+        ));
+        if (needsQuestCoachHint(rawMessage)) {
+            appendQuestCoachHint(reply, rewardsWallet);
+        }
         AssistantQuestProgressPayload payload = assistantMapper.toQuestProgressPayload(
                 rewardsWallet.quests(), unlockedBadgeCount, availableVoucherCount
         );
-        return AssistantChatResponse.of(intentId, AssistantIntentTypeEnum.QUEST_PROGRESS, reply, payload);
+        return AssistantChatResponse.of(intentId, AssistantIntentTypeEnum.QUEST_PROGRESS, reply.toString(), payload);
+    }
+
+    private void appendComparisonInsightIfRequested(
+            StringBuilder reply,
+            String userId,
+            ParsedMutationCriteria criteria,
+            MutationQueryFilter filter,
+            long currentTotal,
+            String rawMessage
+    ) {
+        if (rawMessage == null || criteria.hasDateRange() || criteria.isIncomeQuery()
+                || criteria.period() == null || !COMPARISON_QUERY.matcher(rawMessage).find()) {
+            return;
+        }
+        YearMonth prevMonth;
+        try {
+            prevMonth = YearMonth.parse(criteria.period()).minusMonths(1);
+        } catch (Exception ex) {
+            return;
+        }
+        MutationAggregateProjection prevAgg = accountLedgerEntryRepository.findMutationAggregate(
+                userId,
+                filter.entryType(),
+                LedgerEntryStatusEnum.FAILED.name(),
+                0,
+                prevMonth.toString(),
+                null,
+                0,
+                null,
+                filter.hasCategoryFlag(),
+                filter.categoryCode(),
+                filter.hasKeywordFlag(),
+                filter.keywordPattern()
+        );
+        long prevTotal = prevAgg != null && prevAgg.getTotalAmount() != null ? prevAgg.getTotalAmount().longValue() : 0L;
+        String prevLabel = WibTimeUtil.formatMonthLabel(prevMonth.toString());
+        if (prevTotal <= 0) {
+            reply.append(String.format(" Belum ada catatan pembanding pada %s.", prevLabel));
+            return;
+        }
+        long diff = currentTotal - prevTotal;
+        double pct = calculateRoundedPercentage(Math.abs(diff), prevTotal);
+        if (diff > 0) {
+            reply.append(String.format(" Dibanding %s (%s), naik %s (+%.1f%%).",
+                    prevLabel, IdrFormatter.formatIdr(prevTotal), IdrFormatter.formatIdr(diff), pct));
+        } else if (diff < 0) {
+            reply.append(String.format(" Dibanding %s (%s), lebih hemat %s (-%.1f%%)!",
+                    prevLabel, IdrFormatter.formatIdr(prevTotal), IdrFormatter.formatIdr(Math.abs(diff)), pct));
+        } else {
+            reply.append(String.format(" Nominalnya sama persis dengan %s (%s).",
+                    prevLabel, IdrFormatter.formatIdr(prevTotal)));
+        }
+    }
+
+    private void appendTopCategoriesInsightIfRequested(
+            StringBuilder reply,
+            String userId,
+            ParsedMutationCriteria criteria,
+            String rawMessage
+    ) {
+        if (rawMessage == null || criteria.hasDateRange() || criteria.isIncomeQuery()
+                || criteria.period() == null || !TOP_SPEND_QUERY.matcher(rawMessage).find()) {
+            return;
+        }
+        List<CategorySpendTotalProjection> spends = accountLedgerEntryRepository.findCategorySpendTotalsByPeriod(
+                userId, criteria.period(), LedgerEntryTypeEnum.DEBIT.name()
+        );
+        if (spends == null || spends.isEmpty()) {
+            return;
+        }
+        String topList = spends.stream()
+                .filter(s -> s.getCurrentAmount() != null && s.getCurrentAmount().longValue() > 0)
+                .sorted(Comparator.comparingLong((CategorySpendTotalProjection s) -> s.getCurrentAmount().longValue()).reversed())
+                .limit(3)
+                .map(s -> CategoryMetaCatalog.get(s.getCategoryCode()).name() + " (" + IdrFormatter.formatIdr(s.getCurrentAmount().longValue()) + ")")
+                .collect(Collectors.joining(", "));
+        if (!topList.isEmpty()) {
+            reply.append(" Pos pengeluaran terbesar: ").append(topList).append('.');
+        }
+    }
+
+    private void appendQuestCoachHint(StringBuilder reply, RewardsWalletDataDto rewardsWallet) {
+        int remainingXp = rewardsWallet.profile().nextLevelXp() - rewardsWallet.profile().xp();
+        if (remainingXp > 0) {
+            reply.append(String.format(" Tinggal %d XP lagi untuk naik ke Level %d.",
+                    remainingXp, rewardsWallet.profile().level() + 1));
+        }
+        if (rewardsWallet.quests() == null || rewardsWallet.quests().isEmpty()) {
+            return;
+        }
+        Optional<QuestItemDto> claimable = rewardsWallet.quests().stream()
+                .filter(QuestItemDto::claimable)
+                .findFirst();
+        if (claimable.isPresent()) {
+            reply.append(String.format(" Quest \"%s\" sudah siap diklaim sekarang!", claimable.get().title()));
+            return;
+        }
+        rewardsWallet.quests().stream()
+                .filter(q -> !AssistantGamificationStatusEnum.QUEST_CLAIMED.matches(q.status())
+                        && !AssistantGamificationStatusEnum.QUEST_EXPIRED.matches(q.status()))
+                .max(Comparator.comparingDouble(AssistantAnalyticsService::questCompletionRatio))
+                .ifPresent(closest -> reply.append(String.format(" Quest paling dekat selesai: \"%s\".", closest.title())));
+    }
+
+    private static double questCompletionRatio(QuestItemDto quest) {
+        if (quest.targetCount() != null && quest.targetCount() > 0 && quest.currentCount() != null) {
+            return Math.min(1.0, (double) quest.currentCount() / quest.targetCount());
+        }
+        return quest.remainingDays() <= 0 ? 1.0 : 1.0 / (quest.remainingDays() + 1.0);
     }
 
     private String buildMutationReply(ParsedMutationCriteria criteria, long totalAmount, int transactionCount) {
@@ -275,7 +455,8 @@ public class AssistantAnalyticsService {
     private List<QuestItemDto> loadSuggestedQuests(String userId) {
         int maxQuests = AssistantPolicyEnum.MAX_SUGGESTED_QUESTS.asInt();
         return gamificationService.loadQuests(userId).stream()
-                .filter(quest -> !AssistantGamificationStatusEnum.QUEST_CLAIMED.matches(quest.status()))
+                .filter(quest -> !AssistantGamificationStatusEnum.QUEST_CLAIMED.matches(quest.status())
+                        && !AssistantGamificationStatusEnum.QUEST_EXPIRED.matches(quest.status()))
                 .limit(maxQuests)
                 .toList();
     }

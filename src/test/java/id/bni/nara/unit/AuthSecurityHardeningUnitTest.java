@@ -17,8 +17,10 @@ import id.bni.nara.module.auth.model.entity.AuthSession;
 import id.bni.nara.module.auth.model.entity.UserCredential;
 import id.bni.nara.module.auth.repository.AppUserRepository;
 import id.bni.nara.module.auth.repository.AuthSessionRepository;
+import id.bni.nara.module.auth.repository.SecurityEventRepository;
 import id.bni.nara.module.auth.repository.UserCredentialRepository;
 import id.bni.nara.module.auth.service.AuthService;
+import id.bni.nara.module.auth.service.AuthSessionValidationAdapter;
 import id.bni.nara.module.auth.service.PinVerificationService;
 import id.bni.nara.module.auth.service.SecurityEventService;
 import jakarta.servlet.FilterChain;
@@ -79,7 +81,11 @@ class AuthSecurityHardeningUnitTest {
         securityProperties = new SecurityProperties("super-secret-jwt-key-minimum-32-chars", 900, 7, "");
         jwtService = new JwtService(securityProperties);
         objectMapper = new ObjectMapper();
-        jwtAuthenticationFilter = new JwtAuthenticationFilter(jwtService, authSessionRepository, appUserRepository, objectMapper);
+        jwtAuthenticationFilter = new JwtAuthenticationFilter(
+                jwtService,
+                new AuthSessionValidationAdapter(authSessionRepository, appUserRepository),
+                objectMapper
+        );
         authService = new AuthService(
                 appUserRepository,
                 userCredentialRepository,
@@ -246,7 +252,7 @@ class AuthSecurityHardeningUnitTest {
     @Test
     void securityEventServiceSerializesQuotesAndBackslashesIntoValidJson() {
         JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
-        SecurityEventService realService = new SecurityEventService(jdbcTemplate, objectMapper);
+        SecurityEventService realService = new SecurityEventService(new SecurityEventRepository(jdbcTemplate), objectMapper);
         String trickyDeviceId = "dev-\"quoted\"\\slash";
 
         realService.recordSecurityEvent("usr_01", null, null, "LOGIN_BIOMETRIC", "127.0.0.1", Map.of("deviceId", trickyDeviceId));

@@ -105,10 +105,7 @@ public class SecurityConfig {
     @Bean
     public CorsConfigurationSource corsConfigurationSource(SecurityProperties props) {
         CorsConfiguration corsConfig = new CorsConfiguration();
-        corsConfig.setAllowedOriginPatterns(List.of("*"));
-        if (!props.allowedOriginList().isEmpty()) {
-            corsConfig.setAllowedOriginPatterns(props.allowedOriginList());
-        }
+        corsConfig.setAllowedOriginPatterns(props.allowedOriginList());
         corsConfig.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         corsConfig.setAllowedHeaders(List.of(
                 "Authorization",

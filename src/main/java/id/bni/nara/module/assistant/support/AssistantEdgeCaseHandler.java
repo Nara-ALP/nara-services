@@ -15,6 +15,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * Classifies conversational edge cases (cancel, complaint, future schedule, multi-amount, greeting,
@@ -38,15 +39,30 @@ public class AssistantEdgeCaseHandler {
             case CANCEL -> Optional.of(handleCancel(userId, req.sessionId()));
             case COMPLAINT -> Optional.of(generalHelpReply(
                     ParsedAction.UNKNOWN, AssistantReplyMessageEnum.COMPLAINT_ACKNOWLEDGEMENT));
+            case DOUBLE_CHARGE -> fixed(AssistantReplyMessageEnum.DOUBLE_CHARGE_HELP);
+            case UNRECOGNIZED_TRANSACTION -> fixed(AssistantReplyMessageEnum.UNRECOGNIZED_TRANSACTION_HELP);
             case FUTURE_SCHEDULE -> Optional.of(generalHelpReply(
                     ParsedAction.RECURRING, AssistantReplyMessageEnum.FUTURE_SCHEDULE_UNAVAILABLE));
             case MULTI_AMOUNT -> Optional.of(new AssistantEdgeReply(
                     tier0Parser.detectAction(tier0Parser.normalizeTypos(message)),
                     new AssistantChatResponse(null, AssistantIntentTypeEnum.CLARIFICATION.name(),
                             AssistantReplyMessageEnum.MULTI_AMOUNT_CLARIFICATION.getTemplate(), null)));
+            case NON_MONEY_OBJECT -> Optional.of(generalHelpReply(ParsedAction.UNKNOWN,
+                    AssistantReplyMessageEnum.TRANSFER_NON_MONEY_OBJECT.format(
+                            conversationEdgeCases.nonMoneyObject(message).orElse("itu"))));
+            case PIN_SHARED -> fixed(AssistantReplyMessageEnum.PIN_SHARED_IN_CHAT);
+            case PIN_HELP -> fixed(AssistantReplyMessageEnum.PIN_HELP_UNAVAILABLE);
+            case RISKY_FINANCE -> fixed(AssistantReplyMessageEnum.RISKY_FINANCE_REFUSED);
+            case GAME_TOPUP -> fixed(AssistantReplyMessageEnum.GAME_TOPUP_UNAVAILABLE);
+            case MONEY_REQUEST -> fixed(AssistantReplyMessageEnum.MONEY_REQUEST_UNAVAILABLE);
+            case NEGATIVE_AMOUNT -> fixed(AssistantReplyMessageEnum.NEGATIVE_AMOUNT);
+            case UNSAVED_ACCOUNT_NUMBER -> fixed(AssistantReplyMessageEnum.UNSAVED_ACCOUNT_NUMBER);
+            case OWN_ACCOUNT_TRANSFER -> fixed(AssistantReplyMessageEnum.OWN_ACCOUNT_TRANSFER_UNAVAILABLE);
+            case FUTURE_PERIOD -> fixed(AssistantReplyMessageEnum.MUTATION_FUTURE_PERIOD);
             case GREETING -> Optional.of(generalHelpReply(
                     ParsedAction.UNKNOWN, AssistantReplyMessageEnum.GREETING_WELCOME));
-            case ACKNOWLEDGEMENT -> handleAcknowledgement(userId, req.sessionId());
+            case CONVERSATIONAL_REPAIR -> handleConversationalRepair(userId, req.sessionId());
+            case ACKNOWLEDGEMENT -> handleAcknowledgement(userId, req.sessionId(), req.message());
         };
     }
 
@@ -70,14 +86,37 @@ public class AssistantEdgeCaseHandler {
                 : AssistantReplyMessageEnum.CANCEL_DRAFT_WITHOUT_AMOUNT.format(draft.holderName());
     }
 
-    private Optional<AssistantEdgeReply> handleAcknowledgement(String userId, String sessionId) {
+    private static final Pattern THANKS = Pattern.compile("(?i)\\b(?:makasi\\w*|terima\\s*kasih|trims|tq|thanks?|thx)\\b");
+
+    private Optional<AssistantEdgeReply> handleConversationalRepair(String userId, String sessionId) {
+        if (transferFollowUpService.findPendingSuggestion(userId, sessionId).isPresent()) {
+            return Optional.empty();
+        }
+        return Optional.of(new AssistantEdgeReply(
+                ParsedAction.UNKNOWN,
+                new AssistantChatResponse(
+                        null,
+                        AssistantIntentTypeEnum.CLARIFICATION.name(),
+                        AssistantReplyMessageEnum.CONVERSATIONAL_REPAIR_REPLY.getTemplate(),
+                        null
+                )
+        ));
+    }
+
+    private Optional<AssistantEdgeReply> handleAcknowledgement(String userId, String sessionId, String message) {
         if (transferFollowUpService.findPendingSuggestion(userId, sessionId).isPresent()) {
             return Optional.empty();
         }
         String reply = transferFollowUpService.findActiveDraft(userId, sessionId)
                 .map(draft -> AssistantReplyMessageEnum.ACKNOWLEDGEMENT_PENDING_DRAFT.format(draft.holderName()))
-                .orElseGet(AssistantReplyMessageEnum.ACKNOWLEDGEMENT_IDLE::getTemplate);
+                .orElseGet(() -> THANKS.matcher(message).find()
+                        ? AssistantReplyMessageEnum.ACKNOWLEDGEMENT_IDLE.getTemplate()
+                        : AssistantReplyMessageEnum.ACKNOWLEDGEMENT_IDLE_NO_THANKS.getTemplate());
         return Optional.of(generalHelpReply(ParsedAction.UNKNOWN, reply));
+    }
+
+    private Optional<AssistantEdgeReply> fixed(AssistantReplyMessageEnum messageEnum) {
+        return Optional.of(generalHelpReply(ParsedAction.UNKNOWN, messageEnum));
     }
 
     private AssistantEdgeReply generalHelpReply(ParsedAction action, AssistantReplyMessageEnum messageEnum) {

@@ -14,13 +14,16 @@ import id.bni.nara.module.accounts.model.entity.EwalletProvider;
 import id.bni.nara.module.accounts.repository.AccountRepository;
 import id.bni.nara.module.accounts.repository.EwalletAccountRepository;
 import id.bni.nara.module.accounts.repository.EwalletProviderRepository;
+import id.bni.nara.module.accounts.service.AccountBalanceService;
 import id.bni.nara.module.assistant.mapper.AssistantMapper;
 import id.bni.nara.module.assistant.model.constants.AssistantErrorDetailKeyEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantErrorEnum;
+import id.bni.nara.module.assistant.model.constants.AssistantIntentOutcomeEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantIntentTypeEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantReplyMessageEnum;
 import id.bni.nara.module.assistant.model.constants.EwalletDraftStateEnum;
 import id.bni.nara.module.assistant.model.dto.request.AssistantChatRequest;
+import id.bni.nara.module.assistant.model.dto.request.AssistantTopupBillInquiryRequest;
 import id.bni.nara.module.assistant.model.dto.request.AssistantTopupBillExecuteRequest;
 import id.bni.nara.module.assistant.model.dto.response.AssistantChatResponse;
 import id.bni.nara.module.assistant.model.dto.response.AssistantInsufficientBalancePayload;
@@ -43,6 +46,7 @@ import id.bni.nara.module.transactions.model.constants.LedgerCategoryCodeEnum;
 import id.bni.nara.module.transactions.model.constants.LedgerEntryCodeEnum;
 import id.bni.nara.module.transactions.model.entity.AccountLedgerEntry;
 import id.bni.nara.module.transactions.repository.AccountLedgerEntryRepository;
+import id.bni.nara.module.transactions.service.LedgerPostingService;
 import id.bni.nara.module.transfers.model.dto.response.TransferReceiptDataDto;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -112,8 +116,8 @@ class AssistantEwalletTopupServiceUnitTest {
                 ewalletProviderRepository,
                 ewalletTopupDraftRepository,
                 ewalletTopupRepository,
-                accountRepository,
-                accountLedgerEntryRepository,
+                new AccountBalanceService(accountRepository),
+                new LedgerPostingService(accountLedgerEntryRepository),
                 pinVerificationService,
                 questSyncService,
                 assistantMapper,
@@ -221,6 +225,31 @@ class AssistantEwalletTopupServiceUnitTest {
     }
 
     @Test
+    void executeTopupBill_rejectsWalletUnlinkedAfterDraft() {
+        EwalletDraftStateProjection draft = mockActiveDraft("usr_01", "tb_gopay_01", "acc_01", 50_000L, 1500L);
+        when(ewalletTopupRepository.findExecutedReceiptByUserIdAndIdempotencyKey(eq("usr_01"), anyString()))
+                .thenReturn(Optional.empty());
+        when(ewalletTopupDraftRepository.findDraftStateByTokenHash(anyString()))
+                .thenReturn(Optional.of(draft));
+        when(pinVerificationService.verifyPinOrThrow("usr_01", "123456", "ses_1", null, "127.0.0.1", false))
+                .thenReturn(WibTimeUtil.nowWib());
+        when(accountRepository.findByIdAndUserIdForUpdate("acc_01", "usr_01"))
+                .thenReturn(Optional.of(activeAccount("acc_01", 10_000_000L)));
+        EwalletAccount unlinked = ewalletAccount("tb_gopay_01", "GOPAY", "GoPay");
+        unlinked.setIsLinked(0);
+        when(ewalletAccountRepository.findByIdAndUserId("tb_gopay_01", "usr_01")).thenReturn(Optional.of(unlinked));
+
+        AssistantTopupBillExecuteRequest req = new AssistantTopupBillExecuteRequest(
+                "intent_1", "bill_inq_1", "tb_gopay_01", "acc_01", 50_000L, "123456"
+        );
+
+        assertThatThrownBy(() -> service.executeTopupBill("usr_01", "idem-unlinked", req, "ses_1", "127.0.0.1"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage(AssistantErrorEnum.EWALLET_ACCOUNT_NOT_FOUND.getMessage());
+        verifyNoInteractions(accountLedgerEntryRepository);
+    }
+
+    @Test
     void executeTopupBill_rejectsInactiveProviderAndAmountOutsideV6Bounds() {
         EwalletDraftStateProjection draft = mockActiveDraft("usr_01", "tb_gopay_01", "acc_01", 5_000L, 1500L);
         when(ewalletTopupRepository.findExecutedReceiptByUserIdAndIdempotencyKey(eq("usr_01"), anyString()))
@@ -308,6 +337,49 @@ class AssistantEwalletTopupServiceUnitTest {
     }
 
     @Test
+    void handleTopupEwalletIntent_unlinkedGopayRowOffersLinkingLikeDana() {
+        var chatReq = new AssistantChatRequest("ses_12", "top up gopay 50rb", null, null, null);
+        @SuppressWarnings("unchecked")
+        BiConsumer<String, AssistantPayload> noopPersist = mock(BiConsumer.class);
+        EwalletAccount gopay = ewalletAccount("tb_gopay_01", "GOPAY", "GoPay");
+        gopay.setIsLinked(0);
+        when(ewalletAccountRepository.findByUserIdAndProviderCodeIgnoreCase("usr_01", "GOPAY")).thenReturn(List.of(gopay));
+        EwalletProvider provider = provider("GOPAY", 1, 1000L, 10_000L, 10_000_000L);
+        provider.setProviderName("GoPay");
+        when(ewalletProviderRepository.findById("GOPAY")).thenReturn(Optional.of(provider));
+
+        AssistantChatResponse response = draftService.handleTopupEwalletIntent(
+                "usr_01", "intent_gopay", chatReq, "GOPAY", null, 50_000L, noopPersist
+        );
+
+        assertThat(response.intentType()).isEqualTo(AssistantIntentTypeEnum.NOT_FOUND.name());
+        assertThat(response.replyText()).isEqualTo(AssistantReplyMessageEnum.TOPUP_WALLET_NOT_FOUND_BY_PROVIDER.format("GoPay"));
+        AssistantNotFoundPayload payload = (AssistantNotFoundPayload) response.payload();
+        assertThat(payload.ewalletProviderCode()).isEqualTo("GOPAY");
+        assertThat(payload.ewalletProviderName()).isEqualTo("GoPay");
+    }
+
+    @Test
+    void handleTopupEwalletIntent_unlinkedKnownProviderOffersLinking() {
+        var chatReq = new AssistantChatRequest("ses_11", "top up ovo 50rb", null, null, null);
+        @SuppressWarnings("unchecked")
+        BiConsumer<String, AssistantPayload> noopPersist = mock(BiConsumer.class);
+        when(ewalletAccountRepository.findByUserIdAndProviderCodeIgnoreCase("usr_01", "OVO")).thenReturn(List.of());
+        EwalletProvider ovo = provider("OVO", 1, 1000L, 10_000L, 10_000_000L);
+        ovo.setProviderName("OVO");
+        when(ewalletProviderRepository.findById("OVO")).thenReturn(Optional.of(ovo));
+
+        AssistantChatResponse response = draftService.handleTopupEwalletIntent(
+                "usr_01", "intent_ovo", chatReq, "OVO", null, 50_000L, noopPersist
+        );
+
+        assertThat(response.intentType()).isEqualTo(AssistantIntentTypeEnum.NOT_FOUND.name());
+        AssistantNotFoundPayload payload = (AssistantNotFoundPayload) response.payload();
+        assertThat(payload.ewalletProviderCode()).isEqualTo("OVO");
+        assertThat(payload.ewalletProviderName()).isEqualTo("OVO");
+    }
+
+    @Test
     void handleTopupEwalletIntent_handlesNotFoundMultiWalletAndMissingAmount() {
         var chatReq = new AssistantChatRequest("ses_10", "isi gopay", null, null, null);
         @SuppressWarnings("unchecked")
@@ -322,6 +394,7 @@ class AssistantEwalletTopupServiceUnitTest {
         assertThat(notFound.replyText())
                 .isEqualTo(AssistantReplyMessageEnum.TOPUP_WALLET_NOT_FOUND_BY_PROVIDER.format("GOPAY"));
         assertThat(((AssistantNotFoundPayload) notFound.payload()).queryName()).isEqualTo("GOPAY");
+        assertThat(((AssistantNotFoundPayload) notFound.payload()).ewalletProviderCode()).isNull();
 
         EwalletAccount gopay = ewalletAccount("tb_gopay_01", "GOPAY", "GoPay");
         EwalletAccount ovo = ewalletAccount("tb_ovo_01", "OVO", "OVO");
@@ -346,7 +419,8 @@ class AssistantEwalletTopupServiceUnitTest {
         assertThat(askAmount.intentType()).isEqualTo(AssistantIntentTypeEnum.CLARIFICATION.name());
         assertThat(askAmount.replyText())
                 .isEqualTo(AssistantReplyMessageEnum.TOPUP_ASK_AMOUNT_CLARIFICATION.format("GoPay", "081200001111"));
-        verifyNoInteractions(noopPersist);
+        // Remembered so a bare "200rb" reply completes this top-up.
+        verify(noopPersist).accept(AssistantIntentOutcomeEnum.TOPUP_AWAITING_AMOUNT.name(), null);
     }
 
     @Test
@@ -368,6 +442,52 @@ class AssistantEwalletTopupServiceUnitTest {
 
         assertThat(response.replyText())
                 .isEqualTo(AssistantReplyMessageEnum.TOPUP_WALLET_NOT_FOUND_BY_PROVIDER.format("GOPAY"));
+    }
+
+    @Test
+    void handleTopupEwalletIntent_inactiveProviderIsUnsupportedAndListsTheActiveOnes() {
+        EwalletProvider dana = provider("DANA", 0, 0L, 10_000L, 10_000_000L);
+        dana.setAliasesCsv("dana");
+        dana.setProviderName("DANA");
+        EwalletProvider gopay = provider("GOPAY", 1, 1500L, 10_000L, 10_000_000L);
+        gopay.setAliasesCsv("gopay");
+        gopay.setProviderName("GoPay");
+        EwalletProvider ovo = provider("OVO", 1, 1500L, 10_000L, 10_000_000L);
+        ovo.setAliasesCsv("ovo");
+        when(ewalletProviderRepository.findAllByOrderByProviderNameAsc()).thenReturn(List.of(dana, gopay, ovo));
+        when(ewalletProviderRepository.findById("DANA")).thenReturn(Optional.of(dana));
+
+        @SuppressWarnings("unchecked")
+        BiConsumer<String, AssistantPayload> noopPersist = mock(BiConsumer.class);
+        AssistantChatResponse response = draftService.handleTopupEwalletIntent(
+                "usr_01", "intent_dana",
+                new AssistantChatRequest("ses_15", "isi dana 50rb", null, null, null),
+                null, null, 50_000L, noopPersist
+        );
+
+        assertThat(response.intentType()).isEqualTo(AssistantIntentTypeEnum.GENERAL_HELP.name());
+        assertThat(response.replyText())
+                .isEqualTo(AssistantReplyMessageEnum.EWALLET_PROVIDER_UNSUPPORTED.format("DANA", "GoPay, OVO"));
+        verifyNoInteractions(ewalletAccountRepository);
+    }
+
+    @Test
+    void handleTopupEwalletIntent_treatsUnlinkedWalletAsNotFound() {
+        EwalletAccount linkAja = ewalletAccount("tb_linkaja_01", "LINKAJA", "LinkAja");
+        linkAja.setIsLinked(0);
+        when(ewalletAccountRepository.findByUserIdAndProviderCodeIgnoreCase("usr_01", "LINKAJA"))
+                .thenReturn(List.of(linkAja));
+
+        @SuppressWarnings("unchecked")
+        BiConsumer<String, AssistantPayload> noopPersist = mock(BiConsumer.class);
+        AssistantChatResponse response = draftService.handleTopupEwalletIntent(
+                "usr_01", "intent_unlinked",
+                new AssistantChatRequest("ses_14", "isi linkaja 50rb", null, null, null),
+                "LINKAJA", null, 50_000L, noopPersist
+        );
+
+        assertThat(response.replyText())
+                .isEqualTo(AssistantReplyMessageEnum.TOPUP_WALLET_NOT_FOUND_BY_PROVIDER.format("LINKAJA"));
     }
 
     @Test
@@ -399,6 +519,60 @@ class AssistantEwalletTopupServiceUnitTest {
         assertThat(payload.alternativeSources()).hasSize(1);
         assertThat(payload.alternativeSources().getFirst().id()).isEqualTo("acc_02");
         verifyNoInteractions(noopPersist);
+    }
+
+    @Test
+    void handleFormTopupInquiry_draftsForTheChosenWalletAndSource() {
+        EwalletAccount ovo = ewalletAccount("tb_ovo_01", "OVO", "OVO");
+        Account primary = activeAccount("acc_01", 1_000_000L);
+        Account second = activeAccount("acc_02", 1_000_000L);
+        when(ewalletAccountRepository.findByIdAndUserId("tb_ovo_01", "usr_01")).thenReturn(Optional.of(ovo));
+        when(ewalletProviderRepository.findById("OVO"))
+                .thenReturn(Optional.of(provider("OVO", 1, 1000L, 10_000L, 10_000_000L)));
+        when(accountRepository.findByUserIdAndStatusOrderByIsPrimaryDescAccountNumberAsc(
+                "usr_01", AccountStatusEnum.ACTIVE.name()
+        )).thenReturn(List.of(primary, second));
+        @SuppressWarnings("unchecked")
+        BiConsumer<String, AssistantPayload> persistIntentNow = mock(BiConsumer.class);
+
+        AssistantChatResponse response = draftService.handleFormTopupInquiry(
+                "usr_01", "intent_form", new AssistantTopupBillInquiryRequest(" tb_ovo_01 ", "acc_02", 50_000L), persistIntentNow
+        );
+
+        assertThat(response.intentType()).isEqualTo(AssistantIntentTypeEnum.TOPUP_BILL_INTENT.name());
+        AssistantTopupBillPayload payload = (AssistantTopupBillPayload) response.payload();
+        assertThat(payload.option().id()).isEqualTo("tb_ovo_01");
+        assertThat(payload.sourceAccount().id()).isEqualTo("acc_02");
+        assertThat(payload.option().adminFee()).isEqualTo(1000L);
+        verify(persistIntentNow).accept(AssistantIntentTypeEnum.TOPUP_BILL_INTENT.name(), null);
+    }
+
+    @Test
+    void handleFormTopupInquiry_rejectsWalletOfAnotherUser() {
+        when(ewalletAccountRepository.findByIdAndUserId("tb_x", "usr_01")).thenReturn(Optional.empty());
+        @SuppressWarnings("unchecked")
+        BiConsumer<String, AssistantPayload> persistIntentNow = mock(BiConsumer.class);
+
+        assertThatThrownBy(() -> draftService.handleFormTopupInquiry(
+                "usr_01", "intent_x", new AssistantTopupBillInquiryRequest("tb_x", "acc_01", 50_000L), persistIntentNow
+        )).hasMessage(AssistantErrorEnum.EWALLET_ACCOUNT_NOT_FOUND.getMessage());
+        verifyNoInteractions(persistIntentNow, ewalletTopupDraftRepository);
+    }
+
+    @Test
+    void handleFormTopupInquiry_rejectsSourceAccountNotOwnedOrInactive() {
+        EwalletAccount ovo = ewalletAccount("tb_ovo_01", "OVO", "OVO");
+        when(ewalletAccountRepository.findByIdAndUserId("tb_ovo_01", "usr_01")).thenReturn(Optional.of(ovo));
+        when(accountRepository.findByUserIdAndStatusOrderByIsPrimaryDescAccountNumberAsc(
+                "usr_01", AccountStatusEnum.ACTIVE.name()
+        )).thenReturn(List.of(activeAccount("acc_01", 1_000_000L)));
+        @SuppressWarnings("unchecked")
+        BiConsumer<String, AssistantPayload> persistIntentNow = mock(BiConsumer.class);
+
+        assertThatThrownBy(() -> draftService.handleFormTopupInquiry(
+                "usr_01", "intent_y", new AssistantTopupBillInquiryRequest("tb_ovo_01", "acc_other", 50_000L), persistIntentNow
+        )).hasMessage(AssistantErrorEnum.SOURCE_ACCOUNT_INVALID.getMessage());
+        verifyNoInteractions(persistIntentNow, ewalletTopupDraftRepository);
     }
 
     @Test
@@ -465,7 +639,7 @@ class AssistantEwalletTopupServiceUnitTest {
         acc.setProductName("TAPLUS BNI");
         acc.setStatus(AccountStatusEnum.ACTIVE.name());
         acc.setIsPrimary(1);
-        acc.setEffectiveBalance(BigDecimal.valueOf(balance));
+        acc.initializeBalance(BigDecimal.valueOf(balance));
         return acc;
     }
 
@@ -489,5 +663,41 @@ class AssistantEwalletTopupServiceUnitTest {
         p.setMinTopupAmount(BigDecimal.valueOf(min));
         p.setMaxTopupAmount(BigDecimal.valueOf(max));
         return p;
+    }
+
+    @Test
+    void handleTopupEwalletIntent_neverSwapsSomeoneElsesWalletForTheUsersOwn() {
+        @SuppressWarnings("unchecked")
+        BiConsumer<String, AssistantPayload> persist = mock(BiConsumer.class);
+        EwalletAccount gopay = ewalletAccount("tb_gopay_01", "GOPAY", "GoPay");
+        gopay.setPhoneNumber("081200001111");
+        when(ewalletAccountRepository.findByUserIdAndProviderCodeIgnoreCase("usr_01", "GOPAY")).thenReturn(List.of(gopay));
+
+        for (String other : new String[]{"isi gopay istriku 50rb", "topup gopay 50rb buat adik", "isiin mama gopay 50rb",
+                "isi gopay ke dewi 50rb", "gopay nomor temen 085211112222 isi 50rb", "isi gopay 0852-1111-2222 50rb"}) {
+            AssistantChatResponse response = draftService.handleTopupEwalletIntent("usr_01", "i1",
+                    new AssistantChatRequest("ses_o", other, null, null, null), "GOPAY", null, 50_000L, persist);
+            assertThat(response.replyText()).as(other).contains("belum bisa ke e-wallet orang lain");
+        }
+        verifyNoInteractions(ewalletTopupDraftRepository);
+
+        // The user's own wallet, however it is written, still goes on to the amount question.
+        for (String own : new String[]{"isi gopay ke 081200001111", "isi gopay ke +62 812-0000-1111", "isi gopay ke nomor aku yang biasa",
+                "isi gopay buat ongkos ke kampus", "isi gopay buat beli kado mama", "isi saldo ke gopay"}) {
+            AssistantChatResponse response = draftService.handleTopupEwalletIntent("usr_01", "i2",
+                    new AssistantChatRequest("ses_o", own, null, null, null), "GOPAY", null, null, persist);
+            assertThat(response.intentType()).as(own).isEqualTo(AssistantIntentTypeEnum.CLARIFICATION.name());
+        }
+    }
+
+    @Test
+    void describeLimits_readsTheProviderMaster() {
+        EwalletProvider gopay = provider("GOPAY", 1, 2_000L, 20_000L, 5_000_000L);
+        gopay.setProviderName("GoPay");
+        when(ewalletProviderRepository.findAllByOrderByProviderNameAsc()).thenReturn(List.of(gopay));
+        when(ewalletProviderRepository.findById("GOPAY")).thenReturn(Optional.of(gopay));
+
+        assertThat(draftService.describeLimits("minimal topup gopay berapa").orElseThrow().replyText())
+                .contains("GoPay minimal Rp20.000", "maksimal Rp5.000.000", "biaya admin Rp2.000");
     }
 }

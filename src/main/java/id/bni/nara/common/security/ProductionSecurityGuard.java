@@ -22,5 +22,12 @@ public class ProductionSecurityGuard {
                     "NARA_JWT_SECRET must not use a placeholder value outside dev/test profiles."
             );
         }
+        boolean hasWildcardOrigin = props.allowedOriginList().stream()
+                .anyMatch(origin -> "*".equals(origin) || origin.contains("*"));
+        if (hasWildcardOrigin) {
+            throw new IllegalStateException(
+                    "NARA_CORS_ALLOWED_ORIGINS must not contain wildcard '*' outside dev/test profiles."
+            );
+        }
     }
 }

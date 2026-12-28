@@ -36,6 +36,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class InsightsService {
 
     private static final String ALL_ACCOUNTS = "ALL";
+    private static final int MAX_FEEDBACK_ENTRIES = 5_000;
 
     private final InsightsTransactionRepository transactionRepository;
     private final RecapSettingRepository recapSettingRepository;
@@ -54,7 +55,11 @@ public class InsightsService {
     }
 
     public InsightFeedbackDataDto submitFeedback(String userId, String highlightId, String feedback) {
-        highlightFeedbackStore.put(feedbackKey(userId, highlightId), feedback);
+        String key = feedbackKey(userId, highlightId);
+        if (highlightFeedbackStore.size() >= MAX_FEEDBACK_ENTRIES && !highlightFeedbackStore.containsKey(key)) {
+            highlightFeedbackStore.clear();
+        }
+        highlightFeedbackStore.put(key, feedback);
         return new InsightFeedbackDataDto(highlightId, feedback);
     }
 

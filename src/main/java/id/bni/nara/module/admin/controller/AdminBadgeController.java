@@ -5,7 +5,7 @@ import id.bni.nara.common.security.AuthPrincipal;
 import id.bni.nara.module.admin.model.dto.request.BadgeCreateRequest;
 import id.bni.nara.module.admin.model.dto.request.BadgeUpdateRequest;
 import id.bni.nara.module.admin.model.dto.response.BadgeAdminDto;
-import id.bni.nara.module.admin.service.AdminCatalogService;
+import id.bni.nara.module.admin.service.AdminBadgeService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -22,10 +22,10 @@ import java.util.List;
 @Tag(name = "Admin — Badge", description = "Kelola katalog badge (Khusus ADMIN)")
 public class AdminBadgeController {
 
-    private final AdminCatalogService catalogService;
+    private final AdminBadgeService badgeService;
 
-    public AdminBadgeController(AdminCatalogService catalogService) {
-        this.catalogService = catalogService;
+    public AdminBadgeController(AdminBadgeService badgeService) {
+        this.badgeService = badgeService;
     }
 
     @GetMapping
@@ -34,7 +34,7 @@ public class AdminBadgeController {
             @RequestParam(required = false) String tier,
             @RequestParam(defaultValue = "false") boolean includeInactive
     ) {
-        return ApiResponse.success(catalogService.listBadges(tier, includeInactive));
+        return ApiResponse.success(badgeService.listBadges(tier, includeInactive));
     }
 
     @PostMapping
@@ -44,7 +44,7 @@ public class AdminBadgeController {
             @AuthenticationPrincipal AuthPrincipal admin,
             @Valid @RequestBody BadgeCreateRequest request
     ) {
-        return ApiResponse.success(catalogService.createBadge(admin.userId(), request));
+        return ApiResponse.success(badgeService.createBadge(admin.userId(), request));
     }
 
     @PutMapping("/{badgeCode}")
@@ -54,6 +54,6 @@ public class AdminBadgeController {
             @PathVariable String badgeCode,
             @Valid @RequestBody BadgeUpdateRequest request
     ) {
-        return ApiResponse.success(catalogService.updateBadge(admin.userId(), badgeCode, request));
+        return ApiResponse.success(badgeService.updateBadge(admin.userId(), badgeCode, request));
     }
 }

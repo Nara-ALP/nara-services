@@ -1,16 +1,29 @@
 package id.bni.nara.module.assistant.ai;
 
+import id.bni.nara.module.assistant.model.constants.AiProviderTypeEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantErrorEnum;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 import java.util.Optional;
 
+@Order(Integer.MAX_VALUE)
 @Component
 public class DisabledAiProvider implements LlmNluProvider, VoiceSttProvider {
 
     @Override
     public String providerId() {
-        return "disabled";
+        return AiProviderTypeEnum.DISABLED.getConfigValue();
+    }
+
+    @Override
+    public AiProviderTypeEnum providerType() {
+        return AiProviderTypeEnum.DISABLED;
+    }
+
+    @Override
+    public int fallbackPriority() {
+        return Integer.MAX_VALUE;
     }
 
     @Override

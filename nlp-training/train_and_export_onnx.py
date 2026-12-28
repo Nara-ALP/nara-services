@@ -12,12 +12,22 @@ import numpy as np
 import onnxruntime as ort
 import torch
 from onnxruntime.quantization import QuantType, quantize_dynamic
+from onnxruntime.quantization.shape_inference import quant_pre_process
 from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, f1_score
 from tokenizers import Tokenizer
 from torch.utils.data import DataLoader, Dataset
 from transformers import AutoModelForSequenceClassification, AutoTokenizer, get_linear_schedule_with_warmup
 
-from calibration import choose_thresholds, ece, fit_temperature, gate_score, nll, softmax_t
+from calibration import (
+    choose_thresholds,
+    ece,
+    energy_score,
+    fit_energy_threshold,
+    fit_temperature,
+    gate_score,
+    nll,
+    softmax_t,
+)
 
 LABELS = [
     "TRANSFER",
@@ -80,14 +90,34 @@ TYPO_PROBES = [
 ]
 
 
-def evaluate_probes(ort_session, hf_tok, probes, max_length, conf_thresh, margin_thresh, temperature=1.0):
+def _from_pretrained_cache_first(loader_cls, model_name: str, **kwargs):
+    """Try local HuggingFace cache first to avoid offline retry delays; fall back to online download."""
+    try:
+        return loader_cls.from_pretrained(model_name, local_files_only=True, **kwargs)
+    except OSError:
+        return loader_cls.from_pretrained(model_name, **kwargs)
+
+
+def evaluate_probes(
+    ort_session,
+    hf_tok,
+    probes,
+    max_length,
+    conf_thresh,
+    margin_thresh,
+    temperature=1.0,
+    energy_threshold: float | None = None,
+):
     texts = [t for t, _ in probes]
     logits, _ = run_onnx_inference(ort_session, hf_tok, texts, max_length)
     probs = softmax_t(logits, temperature)
+    energies = energy_score(logits)
     details = []
     correct = 0
-    for (text, expected), probs_row in zip(probes, probs):
-        pred, p1, margin = apply_dual_gate(probs_row, conf_thresh, margin_thresh)
+    for (text, expected), probs_row, eng in zip(probes, probs, energies):
+        pred, p1, margin = apply_dual_gate(
+            probs_row, conf_thresh, margin_thresh, energy=float(eng), energy_threshold=energy_threshold
+        )
         ok = pred == expected
         correct += int(ok)
         details.append({
@@ -96,6 +126,7 @@ def evaluate_probes(ort_session, hf_tok, probes, max_length, conf_thresh, margin
             "predicted": pred,
             "p1": round(p1, 4),
             "margin": round(margin, 4),
+            "energy": round(float(eng), 4),
             "pass": ok,
         })
     return correct, details
@@ -108,23 +139,59 @@ class IntentDataset(Dataset):
         self.encodings = tokenizer(
             self.texts,
             truncation=True,
-            padding="max_length",
+            padding=False,
             max_length=max_length,
-            return_tensors="pt",
         )
 
     def __len__(self) -> int:
         return len(self.labels)
 
-    def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
-        item = {
+    def __getitem__(self, idx: int) -> dict[str, list[int] | int]:
+        item: dict[str, list[int] | int] = {
             "input_ids": self.encodings["input_ids"][idx],
             "attention_mask": self.encodings["attention_mask"][idx],
-            "labels": torch.tensor(self.labels[idx], dtype=torch.long),
+            "labels": self.labels[idx],
         }
         if "token_type_ids" in self.encodings:
             item["token_type_ids"] = self.encodings["token_type_ids"][idx]
         return item
+
+
+def make_collate_fn(pad_token_id: int):
+    """Dynamic per-batch padding up to the longest sequence in the batch (faster on CPU and MPS)."""
+    def collate(batch: list[dict]) -> dict[str, torch.Tensor]:
+        max_len = max(len(item["input_ids"]) for item in batch)
+        input_ids = []
+        attention_mask = []
+        token_type_ids = []
+        has_type_ids = "token_type_ids" in batch[0]
+        labels = []
+        for item in batch:
+            pad_len = max_len - len(item["input_ids"])
+            input_ids.append(item["input_ids"] + [pad_token_id] * pad_len)
+            attention_mask.append(item["attention_mask"] + [0] * pad_len)
+            if has_type_ids:
+                token_type_ids.append(item["token_type_ids"] + [0] * pad_len)
+            labels.append(item["labels"])
+        out = {
+            "input_ids": torch.tensor(input_ids, dtype=torch.long),
+            "attention_mask": torch.tensor(attention_mask, dtype=torch.long),
+            "labels": torch.tensor(labels, dtype=torch.long),
+        }
+        if has_type_ids:
+            out["token_type_ids"] = torch.tensor(token_type_ids, dtype=torch.long)
+        return out
+    return collate
+
+
+def resolve_device(requested: str) -> torch.device:
+    if requested == "auto":
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            return torch.device("mps")
+        return torch.device("cpu")
+    return torch.device(requested)
 
 
 def load_jsonl(path: Path) -> list[dict]:
@@ -141,21 +208,28 @@ def softmax(logits: np.ndarray) -> np.ndarray:
 def set_seed(seed: int) -> None:
     np.random.seed(seed)
     torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    if hasattr(torch, "mps") and hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        torch.mps.manual_seed(seed)
 
 
 def evaluate_torch(model, loader: DataLoader, device: torch.device) -> tuple[float, float, list[int], list[int]]:
     model.eval()
+    criterion = torch.nn.CrossEntropyLoss()
     total_loss = 0.0
     preds: list[int] = []
     trues: list[int] = []
     with torch.no_grad():
         for batch in loader:
-            inputs = {k: v.to(device) for k, v in batch.items()}
+            labels = batch["labels"].to(device)
+            inputs = {k: v.to(device) for k, v in batch.items() if k != "labels"}
             outputs = model(**inputs)
-            total_loss += float(outputs.loss.item()) * len(batch["labels"])
+            loss = criterion(outputs.logits, labels)
+            total_loss += float(loss.item()) * len(labels)
             logits = outputs.logits.cpu().numpy()
             preds.extend(np.argmax(logits, axis=-1).tolist())
-            trues.extend(batch["labels"].cpu().numpy().tolist())
+            trues.extend(labels.cpu().numpy().tolist())
     avg_loss = total_loss / max(1, len(trues))
     macro_f1 = float(f1_score(trues, preds, average="macro"))
     return avg_loss, macro_f1, trues, preds
@@ -191,7 +265,13 @@ def run_onnx_inference(
     return np.vstack(all_logits), latencies_ms
 
 
-def apply_dual_gate(probs_row: np.ndarray, conf_thresh: float, margin_thresh: float) -> tuple[str, float, float]:
+def apply_dual_gate(
+    probs_row: np.ndarray,
+    conf_thresh: float,
+    margin_thresh: float,
+    energy: float | None = None,
+    energy_threshold: float | None = None,
+) -> tuple[str, float, float]:
     order = np.argsort(probs_row)[::-1]
     p1 = float(probs_row[order[0]])
     p2 = float(probs_row[order[1]]) if len(order) > 1 else 0.0
@@ -199,16 +279,31 @@ def apply_dual_gate(probs_row: np.ndarray, conf_thresh: float, margin_thresh: fl
     raw_label = ID2LABEL[int(order[0])]
     if raw_label == "OUT_OF_SCOPE" or p1 < conf_thresh or margin < margin_thresh:
         return "OUT_OF_SCOPE", p1, margin
+    if energy is not None and energy_threshold is not None and math.isfinite(energy_threshold) and energy > energy_threshold:
+        return "OUT_OF_SCOPE", p1, margin
     return raw_label, p1, margin
 
 
-def evaluate_holdout(ort_session, hf_tok, holdout_rows, max_length, conf_thresh, margin_thresh, temperature=1.0):
-    """Metrics on the hand-written holdout (eval/holdout.jsonl): never trained on, not used for epoch selection."""
+def evaluate_holdout(
+    ort_session,
+    hf_tok,
+    holdout_rows,
+    max_length,
+    conf_thresh,
+    margin_thresh,
+    temperature=1.0,
+    energy_threshold: float | None = None,
+):
+    """Metrics on a hand-written holdout: never trained on, not used for epoch selection."""
     texts = [r["text"] for r in holdout_rows]
     true = [r["label"] for r in holdout_rows]
     logits, _ = run_onnx_inference(ort_session, hf_tok, texts, max_length)
     probs = softmax_t(logits, temperature)
-    gated = [apply_dual_gate(row, conf_thresh, margin_thresh) for row in probs]
+    energies = energy_score(logits)
+    gated = [
+        apply_dual_gate(row, conf_thresh, margin_thresh, energy=float(eng), energy_threshold=energy_threshold)
+        for row, eng in zip(probs, energies)
+    ]
     preds = [g[0] for g in gated]
 
     in_idx = [i for i, t in enumerate(true) if t != "OUT_OF_SCOPE"]
@@ -219,8 +314,14 @@ def evaluate_holdout(ort_session, hf_tok, holdout_rows, max_length, conf_thresh,
         ok = preds[i] == true[i]
         by_subgroup.setdefault(row.get("subgroup", "general"), []).append(ok)
         if not ok:
-            errors.append({"text": row["text"], "expected": true[i], "predicted": preds[i],
-                           "p1": round(gated[i][1], 4), "subgroup": row.get("subgroup", "general")})
+            errors.append({
+                "text": row["text"],
+                "expected": true[i],
+                "predicted": preds[i],
+                "p1": round(gated[i][1], 4),
+                "energy": round(float(energies[i]), 4),
+                "subgroup": row.get("subgroup", "general"),
+            })
     metrics = {
         "samples": len(holdout_rows),
         "accuracy": round(float(accuracy_score(true, preds)), 4),
@@ -237,10 +338,22 @@ def evaluate_holdout(ort_session, hf_tok, holdout_rows, max_length, conf_thresh,
 def fit_for_cv(train_rows, tokenizer, args, device):
     """Plain fine-tuning loop for cross-validation: fixed epoch count, no validation-based checkpoint
     selection (selecting on the fold's own validation rows would make the CV score optimistic)."""
-    model = AutoModelForSequenceClassification.from_pretrained(
-        args.model, num_labels=len(LABELS), id2label=ID2LABEL, label2id=LABEL2ID).to(device)
-    loader = DataLoader(IntentDataset(train_rows, tokenizer, args.max_length), batch_size=args.batch_size, shuffle=True)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    model = _from_pretrained_cache_first(
+        AutoModelForSequenceClassification,
+        args.model,
+        num_labels=len(LABELS),
+        id2label=ID2LABEL,
+        label2id=LABEL2ID,
+    ).to(device)
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
+    loader = DataLoader(
+        IntentDataset(train_rows, tokenizer, args.max_length),
+        batch_size=args.batch_size,
+        shuffle=True,
+        collate_fn=make_collate_fn(pad_id),
+    )
+    criterion = torch.nn.CrossEntropyLoss(label_smoothing=args.label_smoothing)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     total_steps = len(loader) * args.epochs
     scheduler = get_linear_schedule_with_warmup(
         optimizer, num_warmup_steps=max(1, math.ceil(0.1 * total_steps)), num_training_steps=total_steps)
@@ -248,7 +361,9 @@ def fit_for_cv(train_rows, tokenizer, args, device):
         model.train()
         for batch in loader:
             optimizer.zero_grad()
-            loss = model(**{k: v.to(device) for k, v in batch.items()}).loss
+            labels = batch["labels"].to(device)
+            inputs = {k: v.to(device) for k, v in batch.items() if k != "labels"}
+            loss = criterion(model(**inputs).logits, labels)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
@@ -258,7 +373,13 @@ def fit_for_cv(train_rows, tokenizer, args, device):
 
 
 def predict_probs(model, rows, tokenizer, max_length, device) -> np.ndarray:
-    loader = DataLoader(IntentDataset(rows, tokenizer, max_length), batch_size=32, shuffle=False)
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
+    loader = DataLoader(
+        IntentDataset(rows, tokenizer, max_length),
+        batch_size=32,
+        shuffle=False,
+        collate_fn=make_collate_fn(pad_id),
+    )
     out = []
     with torch.no_grad():
         for batch in loader:
@@ -278,8 +399,8 @@ def run_cv(args, base_dir: Path) -> int:
     rows = load_jsonl(base_dir / "dataset_nara_nlu.jsonl")
     labels = [r["label"] for r in rows]
     blocked = {normalize_text(r["text"]) for r in rows} | load_holdout_norms(base_dir / "eval" / "holdout.jsonl")
-    device = torch.device("cpu")
-    tokenizer = AutoTokenizer.from_pretrained(args.model, use_fast=True)
+    device = resolve_device(args.device)
+    tokenizer = _from_pretrained_cache_first(AutoTokenizer, args.model, use_fast=True)
     skf = StratifiedKFold(n_splits=args.cv, shuffle=True, random_state=args.seed)
 
     fold_metrics = []
@@ -361,8 +482,25 @@ def calibrate(args, ort_session, hf_tok, val_logits, val_true, holdout_rows) -> 
     chosen = choose_thresholds(softmax_t(val_logits, adopted_t), y_val, oos_id,
                                prefer=(args.conf_threshold, args.margin_threshold))
 
-    def summary(logits, labels, temperature, conf, margin):
-        s = gate_score(softmax_t(logits, temperature), labels, oos_id, conf, margin)
+    fitted_energy = fit_energy_threshold(val_logits, y_val, oos_id)
+    adopted_energy: float | None = fitted_energy if math.isfinite(fitted_energy) else None
+    if adopted_energy is not None and hold_logits is not None:
+        hold_probs_t = softmax_t(hold_logits, adopted_t)
+        base_hold = gate_score(hold_probs_t, y_hold, oos_id, chosen.confidence, chosen.margin)
+        eng_hold = gate_score(
+            hold_probs_t, y_hold, oos_id, chosen.confidence, chosen.margin,
+            energies=energy_score(hold_logits), energy_threshold=adopted_energy,
+        )
+        # Keep the energy gate only if it does not materially degrade holdout in-domain recall.
+        if eng_hold.in_domain_accuracy + 0.005 < base_hold.in_domain_accuracy:
+            adopted_energy = None
+
+    def summary(logits, labels, temperature, conf, margin, energy_thr=None):
+        s = gate_score(
+            softmax_t(logits, temperature), labels, oos_id, conf, margin,
+            energies=energy_score(logits) if energy_thr is not None else None,
+            energy_threshold=energy_thr,
+        )
         return {"in_domain_accuracy": round(s.in_domain_accuracy, 4),
                 "oos_false_positives": s.oos_false_positives, "oos_total": s.oos_total}
 
@@ -379,13 +517,16 @@ def calibrate(args, ort_session, hf_tok, val_logits, val_true, holdout_rows) -> 
         "temperature_adopted": adopted_t == fitted_t,
         "confidence_threshold": chosen.confidence,
         "margin_threshold": chosen.margin,
+        "energy_threshold_fitted": fitted_energy if math.isfinite(fitted_energy) else None,
+        "energy_threshold": adopted_energy,
+        "energy_threshold_adopted": adopted_energy is not None,
         "previous": {"temperature": args.temperature, "confidence_threshold": args.conf_threshold,
                      "margin_threshold": args.margin_threshold},
         "val": {
             "nll": {"t1": round(nll(val_logits, y_val, 1.0), 4), "t_fitted": round(nll(val_logits, y_val, fitted_t), 4)},
             "ece": {"t1": round(ece(val_logits, y_val, 1.0), 4), "t_fitted": round(ece(val_logits, y_val, fitted_t), 4)},
             "previous_gate": summary(val_logits, y_val, args.temperature, args.conf_threshold, args.margin_threshold),
-            "chosen_gate": summary(val_logits, y_val, adopted_t, chosen.confidence, chosen.margin),
+            "chosen_gate": summary(val_logits, y_val, adopted_t, chosen.confidence, chosen.margin, adopted_energy),
             "in_domain_rejected_as_confident_oos": oos_trust_violations(val_logits, y_val, adopted_t),
         },
     }
@@ -394,7 +535,7 @@ def calibrate(args, ort_session, hf_tok, val_logits, val_true, holdout_rows) -> 
             "nll": {"t1": round(nll(hold_logits, y_hold, 1.0), 4), "t_fitted": round(nll(hold_logits, y_hold, fitted_t), 4)},
             "ece": {"t1": round(ece(hold_logits, y_hold, 1.0), 4), "t_fitted": round(ece(hold_logits, y_hold, fitted_t), 4)},
             "previous_gate": summary(hold_logits, y_hold, args.temperature, args.conf_threshold, args.margin_threshold),
-            "chosen_gate": summary(hold_logits, y_hold, adopted_t, chosen.confidence, chosen.margin),
+            "chosen_gate": summary(hold_logits, y_hold, adopted_t, chosen.confidence, chosen.margin, adopted_energy),
             "in_domain_rejected_as_confident_oos": oos_trust_violations(hold_logits, y_hold, adopted_t),
         }
 
@@ -402,7 +543,8 @@ def calibrate(args, ort_session, hf_tok, val_logits, val_true, holdout_rows) -> 
     print(f"temperature fitted={fitted_t} adopted={adopted_t}"
           + ("" if adopted_t == fitted_t else " (fitted T made holdout NLL worse, kept 1.0)"))
     print(f"thresholds: confidence {args.conf_threshold} -> {chosen.confidence}, "
-          f"margin {args.margin_threshold} -> {chosen.margin}")
+          f"margin {args.margin_threshold} -> {chosen.margin}, "
+          f"energy fitted={fitted_energy} adopted={adopted_energy}")
     for split in ("val", "holdout"):
         if split in report:
             r = report[split]
@@ -416,15 +558,23 @@ def calibrate(args, ort_session, hf_tok, val_logits, val_true, holdout_rows) -> 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Train & export NARA Tier-1 BERT NLU to INT8 ONNX")
     parser.add_argument("--model", default="indobenchmark/indobert-base-p1")
-    parser.add_argument("--epochs", type=int, default=8)
+    parser.add_argument("--device", choices=("auto", "cpu", "mps", "cuda"), default="auto")
+    parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--batch-size", type=int, default=16)
-    parser.add_argument("--lr", type=float, default=3e-5)
+    parser.add_argument("--lr", type=float, default=2e-5)
+    parser.add_argument("--weight-decay", type=float, default=0.02)
+    parser.add_argument("--label-smoothing", type=float, default=0.05,
+                        help="CrossEntropy label smoothing to curb logit overconfidence (0.0 disables)")
+    parser.add_argument("--f1-tolerance", type=float, default=0.005,
+                        help="Select lowest val_loss among epochs within this margin of the best val_macro_f1")
     parser.add_argument("--max-length", type=int, default=64)
     parser.add_argument("--conf-threshold", type=float, default=0.60)
     parser.add_argument("--margin-threshold", type=float, default=0.20)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--temperature", type=float, default=1.0,
                         help="Softmax temperature written to labels.json (overridden by --calibrate)")
+    parser.add_argument("--energy-threshold", type=float, default=None,
+                        help="Optional max free energy threshold written to labels.json (overridden by --calibrate)")
     parser.add_argument("--calibrate", action="store_true",
                         help="Fit temperature and choose confidence/margin thresholds on the validation split; "
                              "works with --eval-only (no retraining). See calibration.py")
@@ -452,27 +602,33 @@ def main() -> int:
     train_elapsed_s = 0.0
 
     if not args.eval_only:
-        device = torch.device("cpu")
+        device = resolve_device(args.device)
         print(f"Base model   : {args.model}")
+        print(f"Device       : {device} | seed={args.seed} | epochs={args.epochs} | lr={args.lr} | "
+              f"wd={args.weight_decay} | label_smoothing={args.label_smoothing}")
         print(f"Dataset      : {len(train_rows)} train / {len(val_rows)} val | max_length={args.max_length}")
 
-        tokenizer = AutoTokenizer.from_pretrained(args.model, use_fast=True)
+        tokenizer = _from_pretrained_cache_first(AutoTokenizer, args.model, use_fast=True)
         if not tokenizer.is_fast:
             raise RuntimeError(f"Fast tokenizer required so tokenizer.json can be exported cleanly: {args.model}")
 
+        pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
+        collate_fn = make_collate_fn(pad_id)
         train_ds = IntentDataset(train_rows, tokenizer, args.max_length)
         val_ds = IntentDataset(val_rows, tokenizer, args.max_length)
-        train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True)
-        val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False)
+        train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, collate_fn=collate_fn)
+        val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, collate_fn=collate_fn)
 
-        model = AutoModelForSequenceClassification.from_pretrained(
+        model = _from_pretrained_cache_first(
+            AutoModelForSequenceClassification,
             args.model,
             num_labels=len(LABELS),
             id2label=ID2LABEL,
             label2id=LABEL2ID,
         ).to(device)
 
-        optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+        criterion = torch.nn.CrossEntropyLoss(label_smoothing=args.label_smoothing)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
         total_steps = len(train_loader) * args.epochs
         scheduler = get_linear_schedule_with_warmup(
             optimizer,
@@ -480,10 +636,7 @@ def main() -> int:
             num_training_steps=total_steps,
         )
 
-        best_f1 = -1.0
-        best_loss = float("inf")
-        best_state: dict[str, torch.Tensor] | None = None
-        best_epoch = 0
+        epoch_candidates: list[tuple[int, float, float, dict[str, torch.Tensor]]] = []
 
         t_train_start = time.perf_counter()
         for epoch in range(1, args.epochs + 1):
@@ -491,41 +644,48 @@ def main() -> int:
             running_loss = 0.0
             for batch in train_loader:
                 optimizer.zero_grad()
-                inputs = {k: v.to(device) for k, v in batch.items()}
+                labels = batch["labels"].to(device)
+                inputs = {k: v.to(device) for k, v in batch.items() if k != "labels"}
                 outputs = model(**inputs)
-                loss = outputs.loss
+                loss = criterion(outputs.logits, labels)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 optimizer.step()
                 scheduler.step()
-                running_loss += float(loss.item()) * len(batch["labels"])
+                running_loss += float(loss.item()) * len(labels)
 
             train_loss = running_loss / len(train_ds)
             val_loss, val_f1, _, _ = evaluate_torch(model, val_loader, device)
             print(
                 f"Epoch {epoch:02d}/{args.epochs} | train_loss={train_loss:.4f} | "
-                f"val_loss={val_loss:.4f} | val_macro_f1={val_f1:.4f}"
+                f"val_loss={val_loss:.4f} | val_macro_f1={val_f1:.4f}",
+                flush=True,
             )
-
-            if val_f1 > best_f1 or (abs(val_f1 - best_f1) < 1e-6 and val_loss < best_loss):
-                best_f1 = val_f1
-                best_loss = val_loss
-                best_epoch = epoch
-                best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            state_copy = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            epoch_candidates.append((epoch, val_loss, val_f1, state_copy))
 
         train_elapsed_s = time.perf_counter() - t_train_start
-        if best_state is None:
+        if not epoch_candidates:
             raise RuntimeError("Training produced no checkpoint")
 
+        max_f1 = max(c[2] for c in epoch_candidates)
+        eligible = [c for c in epoch_candidates if c[2] >= max_f1 - args.f1_tolerance]
+        best_epoch, best_loss, best_f1, best_state = min(eligible, key=lambda c: (c[1], -c[2], c[0]))
+
+        model = model.to(torch.device("cpu"))
         model.load_state_dict(best_state)
         model.eval()
-        print(f"Selected best checkpoint from epoch {best_epoch} (val_macro_f1={best_f1:.4f}) in {train_elapsed_s:.1f}s")
+        print(
+            f"Selected best checkpoint from epoch {best_epoch} "
+            f"(val_macro_f1={best_f1:.4f}, val_loss={best_loss:.4f}, max_f1={max_f1:.4f}) in {train_elapsed_s:.1f}s"
+        )
 
         # Save tokenizer artifacts (produces tokenizer.json used by DJL in Java)
         tokenizer.save_pretrained(output_dir)
 
-        # Export best model to temporary FP32 ONNX, then quantize dynamically to INT8
+        # Export best model to temporary FP32 ONNX, pre-process graph for INT8, then quantize dynamically
         fp32_path = output_dir / "_tmp_model_fp32.onnx"
+        preproc_path = output_dir / "_tmp_model_preproc.onnx"
 
         dummy_enc = tokenizer(
             "tolong kirimin siti dua ratus ribu",
@@ -565,14 +725,32 @@ def main() -> int:
             dynamo=False,
         )
 
+        try:
+            quant_pre_process(
+                input_model=str(fp32_path),
+                output_model_path=str(preproc_path),
+                auto_merge=True,
+            )
+        except Exception as exc:
+            print(f"[warn] quant_pre_process(auto_merge=True) failed ({exc}); retrying with skip_symbolic_shape=True")
+            quant_pre_process(
+                input_model=str(fp32_path),
+                output_model_path=str(preproc_path),
+                skip_symbolic_shape=True,
+            )
+
         quantize_dynamic(
-            model_input=str(fp32_path),
+            model_input=str(preproc_path),
             model_output=str(quant_path),
             weight_type=QuantType.QInt8,
         )
 
-        # Remove temporary FP32 ONNX and any external data shards
-        for leftover in output_dir.glob("_tmp_model_fp32*"):
+        # Remove temporary FP32/pre-processed ONNX files and any external data shards
+        for pattern in ("_tmp_model_fp32*", "_tmp_model_preproc*"):
+            for leftover in output_dir.glob(pattern):
+                leftover.unlink(missing_ok=True)
+        # quant_pre_process writes these to the current directory.
+        for leftover in [Path("sym_shape_infer_temp.onnx"), *Path(".").glob("????????-????-????-????-????????????.data")]:
             leftover.unlink(missing_ok=True)
     elif (output_dir / "eval_report.json").exists():
         prev_report = json.loads((output_dir / "eval_report.json").read_text(encoding="utf-8"))
@@ -590,6 +768,11 @@ def main() -> int:
     val_logits, latencies_ms = run_onnx_inference(ort_session, hf_tok, val_texts, args.max_length)
     holdout_path = base_dir / "eval" / "holdout.jsonl"
     holdout_rows = load_jsonl(holdout_path) if holdout_path.exists() else []
+    weird_holdout_path = base_dir / "eval" / "holdout_weird.jsonl"
+    weird_holdout_rows = load_jsonl(weird_holdout_path) if weird_holdout_path.exists() else []
+
+    blind_holdout_path = base_dir / "eval" / "holdout_blind.jsonl"
+    blind_holdout_rows = load_jsonl(blind_holdout_path) if blind_holdout_path.exists() else []
 
     calibration = None
     if args.calibrate:
@@ -597,10 +780,18 @@ def main() -> int:
         args.temperature = calibration["temperature"]
         args.conf_threshold = calibration["confidence_threshold"]
         args.margin_threshold = calibration["margin_threshold"]
+        args.energy_threshold = calibration["energy_threshold"]
     val_probs = softmax_t(val_logits, args.temperature)
+    val_energies = energy_score(val_logits)
 
     raw_preds = [ID2LABEL[int(idx)] for idx in np.argmax(val_probs, axis=-1)]
-    gated_results = [apply_dual_gate(row, args.conf_threshold, args.margin_threshold) for row in val_probs]
+    gated_results = [
+        apply_dual_gate(
+            row, args.conf_threshold, args.margin_threshold,
+            energy=float(eng), energy_threshold=args.energy_threshold,
+        )
+        for row, eng in zip(val_probs, val_energies)
+    ]
     gated_preds = [res[0] for res in gated_results]
 
     raw_acc = float(accuracy_score(val_true, raw_preds))
@@ -624,15 +815,30 @@ def main() -> int:
 
     # Unseen probe verification
     probe_correct, probe_details = evaluate_probes(
-        ort_session, hf_tok, UNSEEN_PROBES, args.max_length, args.conf_threshold, args.margin_threshold, args.temperature)
+        ort_session, hf_tok, UNSEEN_PROBES, args.max_length, args.conf_threshold, args.margin_threshold,
+        args.temperature, args.energy_threshold)
     typo_correct, typo_details = evaluate_probes(
-        ort_session, hf_tok, TYPO_PROBES, args.max_length, args.conf_threshold, args.margin_threshold, args.temperature)
+        ort_session, hf_tok, TYPO_PROBES, args.max_length, args.conf_threshold, args.margin_threshold,
+        args.temperature, args.energy_threshold)
 
     holdout_metrics, holdout_errors = None, []
     if holdout_rows:
         holdout_metrics, holdout_errors = evaluate_holdout(
             ort_session, hf_tok, holdout_rows, args.max_length, args.conf_threshold, args.margin_threshold,
-            args.temperature)
+            args.temperature, args.energy_threshold)
+
+    weird_holdout_metrics, weird_holdout_errors = None, []
+    if weird_holdout_rows:
+        weird_holdout_metrics, weird_holdout_errors = evaluate_holdout(
+            ort_session, hf_tok, weird_holdout_rows, args.max_length, args.conf_threshold, args.margin_threshold,
+            args.temperature, args.energy_threshold)
+
+    # Report only: never used for calibration, epoch or seed selection.
+    blind_holdout_metrics, blind_holdout_errors = None, []
+    if blind_holdout_rows:
+        blind_holdout_metrics, blind_holdout_errors = evaluate_holdout(
+            ort_session, hf_tok, blind_holdout_rows, args.max_length, args.conf_threshold, args.margin_threshold,
+            args.temperature, args.energy_threshold)
 
     model_size_mb = round(quant_path.stat().st_size / (1024 * 1024), 2)
     p50_ms = round(float(np.percentile(latencies_ms, 50)), 2)
@@ -650,10 +856,20 @@ def main() -> int:
         "id2label": {str(k): v for k, v in ID2LABEL.items()},
         "labels": LABELS,
     }
+    if args.energy_threshold is not None and math.isfinite(args.energy_threshold):
+        labels_meta["energyThreshold"] = args.energy_threshold
     (output_dir / "labels.json").write_text(json.dumps(labels_meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     eval_report = {
         "base_model": args.model,
+        "training_config": {
+            "seed": args.seed,
+            "epochs": args.epochs,
+            "lr": args.lr,
+            "weight_decay": args.weight_decay,
+            "label_smoothing": args.label_smoothing,
+            "f1_tolerance": args.f1_tolerance,
+        },
         "best_epoch": best_epoch,
         "train_time_seconds": round(train_elapsed_s, 2),
         "onnx_model_size_mb": model_size_mb,
@@ -669,6 +885,7 @@ def main() -> int:
             "temperature": args.temperature,
             "confidence_threshold": args.conf_threshold,
             "margin_threshold": args.margin_threshold,
+            "energy_threshold": args.energy_threshold,
             "accuracy": round(gated_acc, 4),
             "macro_f1": round(gated_macro_f1, 4),
             "in_domain_accuracy": round(gated_indomain_acc, 4),
@@ -687,6 +904,10 @@ def main() -> int:
         "typo_probes": typo_details,
         "holdout_metrics": holdout_metrics,
         "holdout_errors": holdout_errors,
+        "holdout_weird_metrics": weird_holdout_metrics,
+        "holdout_weird_errors": weird_holdout_errors,
+        "holdout_blind_metrics": blind_holdout_metrics,
+        "holdout_blind_errors": blind_holdout_errors,
         "calibration": calibration,
     }
     (output_dir / "eval_report.json").write_text(json.dumps(eval_report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -712,6 +933,20 @@ def main() -> int:
         for sg, frac in holdout_metrics["accuracy_by_subgroup"].items():
             print(f"  - {sg:<18}: {frac}")
         for e in holdout_errors:
+            print(f"  [MISS] exp={e['expected']:<16} pred={e['predicted']:<16} p1={e['p1']:.3f} | {e['text']}")
+    if weird_holdout_metrics:
+        print(f"\nHoldout Weird ({weird_holdout_metrics['samples']} unseen weird stress tests): "
+              f"acc={weird_holdout_metrics['accuracy'] * 100:.2f}% in-domain={weird_holdout_metrics['in_domain_accuracy'] * 100:.2f}% "
+              f"OOS FPR={weird_holdout_metrics['oos_false_positive_rate'] * 100:.2f}% "
+              f"({weird_holdout_metrics['oos_false_positives']}/{weird_holdout_metrics['oos_total']})")
+        for e in weird_holdout_errors:
+            print(f"  [MISS] exp={e['expected']:<16} pred={e['predicted']:<16} p1={e['p1']:.3f} E={e['energy']:.2f} | {e['text']}")
+    if blind_holdout_metrics:
+        print(f"\nHoldout Blind ({blind_holdout_metrics['samples']}, report only): "
+              f"acc={blind_holdout_metrics['accuracy'] * 100:.2f}% in-domain={blind_holdout_metrics['in_domain_accuracy'] * 100:.2f}% "
+              f"OOS leaked {blind_holdout_metrics['oos_false_positives']}/{blind_holdout_metrics['oos_total']} "
+              f"| {blind_holdout_metrics['accuracy_by_subgroup']}")
+        for e in blind_holdout_errors:
             print(f"  [MISS] exp={e['expected']:<16} pred={e['predicted']:<16} p1={e['p1']:.3f} | {e['text']}")
     print(f"\nTypo Probes        : {typo_correct}/{len(TYPO_PROBES)} passed")
     for p in typo_details:

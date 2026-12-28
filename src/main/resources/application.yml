@@ -91,7 +91,7 @@ nara:
       confidence-threshold: ${NARA_AI_ONNX_CONFIDENCE_THRESHOLD}
       margin-threshold: ${NARA_AI_ONNX_MARGIN_THRESHOLD}
       max-length: ${NARA_AI_ONNX_MAX_LENGTH}
-      # off | shadow | enforce: how the model takes part when Tier-0 regex already found an intent (docs/NLU_ASSISTANT.md)
+      # off | shadow | ask | enforce: how the model takes part when Tier-0 regex already found an intent (docs/NLU_ASSISTANT.md)
       routing-mode: ${NARA_AI_ONNX_ROUTING_MODE}
     stt:
       provider: ${NARA_AI_STT_PROVIDER}

@@ -5,6 +5,7 @@ import id.bni.nara.module.accounts.model.entity.Account;
 import id.bni.nara.module.accounts.repository.AccountRepository;
 import id.bni.nara.module.assistant.mapper.AssistantMapper;
 import id.bni.nara.module.assistant.model.constants.AssistantIntentOutcomeEnum;
+import id.bni.nara.module.assistant.model.constants.AssistantIntentTypeEnum;
 import id.bni.nara.module.assistant.model.dto.internal.ActiveDraft;
 import id.bni.nara.module.assistant.model.dto.internal.FollowUpSlots;
 import id.bni.nara.module.assistant.model.dto.internal.PendingSuggestion;
@@ -79,14 +80,56 @@ public class TransferFollowUpService {
                         return Optional.of(new PendingTransferSlot(
                                 AssistantIntentOutcomeEnum.TRANSFER_AWAITING_AMOUNT, row.getExtractedAlias(), null));
                     }
-                    if (AssistantIntentOutcomeEnum.TRANSFER_AWAITING_RECIPIENT.name().equals(row.getOutcomeCode())
-                            && row.getExtractedAmount() != null) {
+                    if (AssistantIntentOutcomeEnum.TOPUP_AWAITING_AMOUNT.name().equals(row.getOutcomeCode())
+                            && row.getExtractedAlias() != null) {
+                        // For a top-up the alias slot carries the e-wallet provider code.
+                        return Optional.of(new PendingTransferSlot(
+                                AssistantIntentOutcomeEnum.TOPUP_AWAITING_AMOUNT, row.getExtractedAlias(), null));
+                    }
+                    if (AssistantIntentTypeEnum.TOPUP_BILL_INTENT.name().equals(row.getOutcomeCode())
+                            && row.getExtractedAlias() != null) {
+                        // A top-up draft was just shown: "jadi 70rb" re-drafts the same e-wallet.
+                        return Optional.of(new PendingTransferSlot(
+                                AssistantIntentOutcomeEnum.TOPUP_AWAITING_AMOUNT, row.getExtractedAlias(), null));
+                    }
+                    if (AssistantIntentOutcomeEnum.TRANSFER_AWAITING_RECIPIENT.name().equals(row.getOutcomeCode())) {
+                        // No amount yet when the first name was unknown ("transfer cakra"): the next reply asks for it.
                         return Optional.of(new PendingTransferSlot(
                                 AssistantIntentOutcomeEnum.TRANSFER_AWAITING_RECIPIENT, null,
-                                row.getExtractedAmount().longValue()));
+                                row.getExtractedAmount() == null ? null : row.getExtractedAmount().longValue()));
                     }
                     return Optional.empty();
                 });
+    }
+
+    /**
+     * Most recent MUTATION_QUERY message in this session within the last 5 minutes, enabling short
+     * multi-turn follow-ups like "kalau bulan lalu?" or "yang kopi aja?".
+     */
+    @Transactional(readOnly = true)
+    public Optional<String> findRecentMutationMessage(String userId, String sessionId) {
+        return findLatestMessageWithOutcome(userId, sessionId, AssistantIntentTypeEnum.MUTATION_QUERY.name());
+    }
+
+    /**
+     * The message NARA just asked about because parser and model disagreed
+     * ({@link AssistantIntentOutcomeEnum#ROUTING_CLARIFICATION}), within the last 5 minutes.
+     */
+    @Transactional(readOnly = true)
+    public Optional<String> findPendingRoutingQuestion(String userId, String sessionId) {
+        return findLatestMessageWithOutcome(userId, sessionId, AssistantIntentOutcomeEnum.ROUTING_CLARIFICATION.name());
+    }
+
+    private Optional<String> findLatestMessageWithOutcome(String userId, String sessionId, String outcomeCode) {
+        if (isInvalidSessionContext(userId, sessionId)) {
+            return Optional.empty();
+        }
+        return assistantIntentLogRepository.findLatestByUserIdAndSessionId(userId, sessionId)
+                .filter(row -> row.isFreshFlag()
+                        && outcomeCode.equals(row.getOutcomeCode())
+                        && row.getMessageRedacted() != null
+                        && !row.getMessageRedacted().isBlank())
+                .map(LatestSessionIntentProjection::getMessageRedacted);
     }
 
     /**

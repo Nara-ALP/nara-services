@@ -7,14 +7,39 @@
 
 | Dokumen | Isi |
 |---|---|
-| [API_CONTRACT.md](./API_CONTRACT.md) | Kontrak request/response per endpoint |
-| [openapi.yaml](./openapi.yaml) | Spesifikasi OpenAPI 3.0.3 |
-| [API_TESTING_CURL.md](./API_TESTING_CURL.md) | Contoh testing via cURL |
-| [NLU_ASSISTANT.md](./NLU_ASSISTANT.md) | Detail NLU asisten (typo, konteks, routing model, evaluasi) |
-| [TECHNICAL_SPECIFICATION.md](./TECHNICAL_SPECIFICATION.md) | Spesifikasi teknis lengkap |
-| [DATABASE_DOCKER.md](./DATABASE_DOCKER.md) | Setup Oracle lokal via Docker |
-| [NARA_ALP_Full_Postman_Collection.json](./NARA_ALP_Full_Postman_Collection.json) | Postman collection |
-| [../nlp-training/README.md](../nlp-training/README.md) | Pipeline training & rilis model NLU |
+| [API_CONTRACT.md](./docs/API_CONTRACT.md) | Kontrak request/response per endpoint |
+| [openapi.yaml](./docs/openapi.yaml) | Spesifikasi OpenAPI 3.0.3 |
+| [NLU_ASSISTANT.md](./docs/NLU_ASSISTANT.md) | Detail NLU asisten (typo, konteks, routing model, evaluasi) |
+| [TECHNICAL_SPECIFICATION.md](./docs/TECHNICAL_SPECIFICATION.md) | Spesifikasi teknis lengkap |
+| [DATABASE_DOCKER.md](./docs/DATABASE_DOCKER.md) | Setup Oracle lokal via Docker |
+| [NARA_ALP_Full_Postman_Collection.json](./docs/NARA_ALP_Full_Postman_Collection.json) | Postman collection |
+| [../nlp-training/README.md](./nlp-training/README.md) | Pipeline training & rilis model NLU |
+
+---
+
+## Quick Start (setelah clone)
+
+Prasyarat: **Docker** (untuk Oracle 23ai) dan **JDK 25**. Maven tidak perlu dipasang karena sudah ada `./mvnw`.
+
+```bash
+git clone https://github.com/dwiraamadhan/nara-services.git
+cd nara-services
+cp .env.example .env      # isi ORACLE_SYS_PASSWORD, ORACLE_PASSWORD, NARA_JWT_SECRET (min. 32 karakter)
+docker compose up -d      # Oracle 23ai; tunggu `docker compose ps` = healthy (pertama kali 1–3 menit)
+./scripts/fetch-model.sh  # model NLU ONNX ~125 MB dari GitHub Release, dicek sha256 (Windows: lihat di bawah)
+./mvnw spring-boot:run    # profile dev: Flyway membuat skema + data demo
+```
+
+| Setelah jalan | Alamat / nilai |
+|---|---|
+| API | `http://localhost:8080/api/v1` |
+| Swagger UI | `http://localhost:8080/swagger-ui.html` |
+| Akun demo | `nara.demo@example.com` / PIN `123456` |
+
+- **Model NLU ONNX** tidak ikut di Git (`models/**/*.onnx` di-ignore, di atas batas 100 MB GitHub). `scripts/fetch-model.sh` mengunduhnya dari release [`2.1`](https://github.com/dwiraamadhan/nara-services/releases/tag/2.1); di Windows tanpa Git Bash: `powershell -ExecutionPolicy Bypass -File scripts\fetch-model.ps1`. Tanpa model, backend tetap jalan tetapi hanya memakai parser Tier-0: log startup menulis `OnnxLocalNluProvider disabled`, dan kalimat santai yang tidak dikenali parser dijawab "di luar cakupan". Melatih ulang model: [nlp-training/README.md](./nlp-training/README.md).
+- **Aplikasi mobile:** `cd nara && cp .env.example .env` sudah memakai backend ini (`EXPO_PUBLIC_USE_MOCK_API=false`, `EXPO_PUBLIC_API_BASE_URL=auto`). HP dan laptop harus satu jaringan. Detail di README repo mobile.
+- **Test:** `./mvnw -Dtest='!*IntegrationTest' -Dsurefire.failIfNoSpecifiedTests=false test` (unit saja). Suite penuh mengubah data demo, lihat [§9.5](#95-testing).
+- **Reset data demo:** `docker compose down -v && docker compose up -d`, lalu jalankan backend lagi. Login biometrik di HP perlu didaftarkan ulang setelahnya.
 
 ---
 
@@ -430,7 +455,7 @@ Ditulis oleh `SecurityEventService` (JdbcTemplate, `REQUIRES_NEW`). Kolom `detai
 
 ## 5. Modul & Fungsinya
 
-> Semua path di bawah ini berprefix `/api/v1`. Detail payload: [API_CONTRACT.md](./API_CONTRACT.md).
+> Semua path di bawah ini berprefix `/api/v1`. Detail payload: [API_CONTRACT.md](./docs/API_CONTRACT.md).
 
 ### 5.1 `auth`: Autentikasi & Session
 
@@ -559,7 +584,7 @@ Query param:
 | Komponen | Fungsi |
 |---|---|
 | `AssistantService` | Orkestrator tipis: `chat()` me-resolve intent **di luar transaksi DB**, lalu membuka transaksi pendek untuk draf dan log intent; `transcribeVoice` dan `processVoiceOneStep` (tanpa transaksi DB); `executeTopupBill` |
-| `AssistantIntentResolver` | Urutan resolusi: guardrail → edge case → Tier-0/ONNX → konfirmasi saran penerima → revisi draf aktif → slot transfer yang kurang (`TRANSFER_AWAITING_*`) → pencari menu (`AssistantMenuShortcutEnum`) → model fallback (aktif: ONNX lokal; LLM cloud nonaktif). Output model divalidasi dulu (lihat §6.6) |
+| `AssistantIntentResolver` | Urutan resolusi: guardrail → edge case → Tier-0/ONNX → konfirmasi saran penerima → revisi draf aktif → slot yang kurang (`TRANSFER_AWAITING_*`, `TOPUP_AWAITING_AMOUNT`) → pencari menu (`AssistantMenuShortcutEnum`) → model fallback (aktif: ONNX lokal; LLM cloud nonaktif). Output model divalidasi dulu (lihat §6.6) |
 | `AssistantTransferService` | Draf transfer via chat: 4 pengaman (disambiguasi, tidak ditemukan, saldo kurang, nominal ekstrem) dan revisi draf |
 | `AssistantEwalletTopupDraftService` / `AssistantEwalletTopupService` | Draf top-up e-wallet dan eksekusinya (Idempotency-Key, PIN, row lock) |
 | `AssistantAnalyticsService` | `MUTATION_QUERY`, `SPENDING_ANOMALY`, `QUEST_PROGRESS` (deterministik via SQL) |
@@ -598,7 +623,7 @@ Detail pipeline: §6.6 dan §8.
 | Service | Fungsi |
 |---|---|
 | `GamificationService` | `getRewardsWallet`, `loadQuests`, `acceptQuest`, `claimQuestReward`, `redeemVoucher`, `updatePinnedBadges`, `awardHealthyXp` |
-| `QuestSyncService.syncQuestProgress(userId, categoryCode, amount)` | Dipanggil setelah transfer (`OUTGOING_TRANSFER`) dan top-up (`TOPUP`). Menambah `current_spend` (SPEND_CAP) dan `current_count` (ACTION_COUNT), match pada kategori = X atau `ALL` |
+| `QuestSyncService.syncQuestProgress(userId, categoryCode, amount)` | Dipanggil setelah transfer (`OUTGOING_TRANSFER`) dan top-up (`TOPUP`). Menambah `current_spend` (SPEND_CAP) dan `current_count` (ACTION_COUNT), match pada kategori = X atau `ALL`, hanya untuk quest yang `expires_at`-nya belum lewat |
 
 **Aturan XP**
 - Klaim quest: **+150 XP**.
@@ -606,6 +631,13 @@ Detail pipeline: §6.6 dan §8.
 - Naik level berulang (loop); setiap level `next_level_xp` bertambah 150.
 - Transfer **tidak** memberi XP (hanya update progress quest).
 - Voucher hasil klaim: scope "Tenant Partner BNI & QRIS", berlaku 30 hari.
+
+**Aturan periode quest** (`GamificationService.claimRejection`, satu sumber untuk klaim dan field `claimable`)
+- Quest yang `expires_at`-nya lewat tidak bisa diterima (422) dan tidak menerima progres baru.
+- `SPEND_CAP` baru bisa diklaim **setelah** periodenya berakhir. Saat diterima dan saat diklaim, `current_spend` dihitung ulang dari `v_all_transactions` (DEBIT sukses, kategori quest atau semua kecuali `FEE`) sejak quest diterbitkan, dan nilainya tidak pernah diturunkan. Jadi "terima lalu langsung klaim di Rp0" dan "terima di hari terakhir" tidak lagi memberi hadiah.
+- `ACTION_COUNT` bisa diklaim begitu target tercapai, termasuk setelah periode lewat (progres berhenti dihitung saat periode lewat).
+- `status = EXPIRED` dan `claimable` dihitung saat dibaca (tidak disimpan; CHECK DB tetap 4 status, tanpa migrasi).
+- Voucher yang lewat `expires_at` tidak bisa di-redeem (422) dan tampil `EXPIRED`.
 
 ### 5.8 `privacy`: Consent UU-PDP
 
@@ -867,8 +899,8 @@ flowchart TD
     CTX -->|ya| PICK["classifyReply YA/TIDAK<br/>pickCandidate / selectedOptionId"]
     CTX -->|tidak| DRAFT{"Draft aktif di sesi?<br/>(v_transfer_draft_state)"}
     DRAFT -->|ya| REV["Revisi draft: amount / recipient / rekening sumber"]
-    DRAFT -->|tidak| SLOT{"Slot transfer yang kurang?<br/>(TRANSFER_AWAITING_* < 5 menit)"}
-    SLOT -->|ya| SLOTR["lanjutkan transfer dengan<br/>penerima / nominal yang diingat"]
+    DRAFT -->|tidak| SLOT{"Slot yang kurang?<br/>(TRANSFER_AWAITING_* / TOPUP_AWAITING_AMOUNT < 5 menit)"}
+    SLOT -->|ya| SLOTR["lanjutkan transfer / top-up dengan<br/>penerima, e-wallet, atau nominal yang diingat"]
     SLOT -->|tidak| MENU{"Kata kunci menu app?<br/>(AssistantMenuShortcutEnum)"}
     MENU -->|ya| NAV["NAVIGATION → tombol buka layar<br/>(maks. 3, TIER_0_GATEWAY)"]
     MENU -->|tidak| FB{"Model fallback: activeLlmProvider<br/>(aktif: ONNX lokal, LLM cloud nonaktif)"}
@@ -892,10 +924,10 @@ flowchart TD
 | Tier | Arti | Model version | Status konfigurasi aktif |
 |---|---|---|---|
 | `TIER_0_GATEWAY` | Guardrail, edge case, parser rule-based, konteks sesi, pencari menu (tanpa biaya AI) | `guardrail-pre-v1`, `tier0-regex-v1`, `tier0-edge-v1`, `tier0-context-v1` | Aktif, dijalankan pertama |
-| `TIER_1_SLM` | ONNX IndoBERT lokal (fallback pesan `UNKNOWN`; koreksi Tier-0 hanya di mode `enforce`) | `onnx-bert-v1` | Aktif; routing mode `shadow` |
+| `TIER_1_SLM` | ONNX IndoBERT lokal (fallback pesan `UNKNOWN`; di mode `ask` bertanya balik bila berbeda dengan Tier-0, atau langsung mengoreksi bila keduanya hanya menampilkan data; di mode `enforce` selalu mengoreksi) | `onnx-bert-v1` | Aktif; routing mode `ask` |
 | `TIER_2_LLM` | LLM cloud (Sumopod / Gemini) | nama model chat | **Nonaktif** (`NARA_AI_CLOUD_FALLBACK_ENABLED=false`) |
 
-**Konfigurasi aktif (default `.env`):** `NARA_AI_PROVIDER=onnx-local`, `NARA_AI_CLOUD_FALLBACK_ENABLED=false`, `NARA_AI_ONNX_ROUTING_MODE` tidak diset sehingga `shadow`. Artinya **LLM cloud tidak pernah dipanggil**: model fallback untuk pesan `UNKNOWN` adalah ONNX IndoBERT lokal (`TIER_1_SLM`), dan ONNX pada pesan yang sudah dikenali Tier-0 hanya mencatat log `NLU_ROUTING_DISAGREEMENT`. Kode provider LLM (OpenAI-compatible, Gemini) tetap ada dan bisa dinyalakan lewat `.env` (lihat bagian 9). Satu-satunya layanan cloud yang aktif adalah STT untuk voice (Groq Whisper).
+**Konfigurasi aktif (default `.env`):** `NARA_AI_PROVIDER=onnx-local`, `NARA_AI_CLOUD_FALLBACK_ENABLED=false`, `NARA_AI_ONNX_ROUTING_MODE=ask`. Artinya **LLM cloud tidak pernah dipanggil**: model fallback untuk pesan `UNKNOWN` adalah ONNX IndoBERT lokal (`TIER_1_SLM`), dan ONNX pada pesan yang sudah dikenali Tier-0 membuat NARA bertanya balik bila pendapatnya berbeda (perbedaannya dicatat di log `NLU_ROUTING_DISAGREEMENT`). Kode provider LLM (OpenAI-compatible, Gemini) tetap ada dan bisa dinyalakan lewat `.env` (lihat bagian 9). Satu-satunya layanan cloud yang aktif adalah STT untuk voice (Groq Whisper).
 
 **Validasi output model fallback** (`AssistantIntentResolver`): output model (ONNX, atau LLM bila dinyalakan) dianggap tidak tepercaya. `period` yang bukan `YYYY-MM` dibuang (dipakai bulan berjalan), `categoryCode` di luar `CategoryMetaCatalog` dibuang, dan `amount` dibuang bila pesan pengguna tidak mengandung nominal, sehingga angka karangan model tidak masuk draf. Balasan ke pengguna selalu dari template, bukan teks model.
 
@@ -986,14 +1018,17 @@ stateDiagram-v2
     [*] --> TEMPLATE: Admin POST /admin/quests (QUEST_TEMPLATES)
     TEMPLATE --> OFFERED: POST /admin/quests/{id}/publish<br/>(CUSTOMER ACTIVE & opt-in)
     OFFERED --> ACTIVE: POST /assistant/quests/{id}/accept
-    ACTIVE --> ACTIVE: QuestSync (transfer/top-up)<br/>current_spend += amount / current_count++
+    OFFERED --> EXPIRED_VIEW: expires_at lewat (accept ditolak 422)
+    ACTIVE --> ACTIVE: QuestSync (transfer/top-up, sebelum expires_at)<br/>current_spend += amount / current_count++
     ACTIVE --> COMPLETED: ACTION_COUNT target tercapai
-    ACTIVE --> CLAIMED: claim SPEND_CAP (current_spend <= target_limit)
+    ACTIVE --> CLAIMED: claim SPEND_CAP setelah expires_at<br/>(spend periode dihitung ulang <= target_limit)
+    ACTIVE --> EXPIRED_VIEW: lewat expires_at & tidak memenuhi syarat
     COMPLETED --> CLAIMED: POST /assistant/quests/{id}/claim
+    EXPIRED_VIEW --> [*]: status EXPIRED di response saja
     CLAIMED --> [*]: +150 XP, unlock badge (+25 XP), voucher vch_… AVAILABLE
 ```
 
-Voucher: `AVAILABLE → USED` lewat `POST /assistant/vouchers/{id}/redeem`. Klaim ganda dicegah oleh lock dan unique `USER_VOUCHERS.source_quest_id`.
+Voucher: `AVAILABLE → USED` lewat `POST /assistant/vouchers/{id}/redeem` (ditolak bila sudah lewat `expires_at`). Klaim ganda dicegah oleh lock dan unique `USER_VOUCHERS.source_quest_id`.
 
 ### 6.12 Wrapped
 
@@ -1428,7 +1463,7 @@ erDiagram
 
 **2. `detectAction`** (urutan prioritas)
 1. QUEST
-2. SPLIT_BILL
+2. SPLIT_BILL (patungan ke satu orang bernominal dibaca TRANSFER)
 3. RECURRING
 4. SPENDING_ANOMALY
 5. MUTATION_QUERY
@@ -1458,7 +1493,7 @@ erDiagram
 - `onnx-local` (**aktif**): ONNX jika model ter-load. Jika tidak, dan `cloud-fallback-enabled=true`: OpenAI-compatible, lalu Gemini, lalu Disabled. Karena `cloud-fallback-enabled=false`, model yang gagal dimuat berarti Disabled (`GENERAL_HELP`), bukan LLM cloud.
 - `openai-compatible` / `gemini`: provider tersebut (jika dikonfigurasi).
 
-**`NluRoutingPolicy`** (hanya untuk hit Tier-0; berlaku efektif hanya di mode **ENFORCE**; default **SHADOW** = log saja)
+**`NluRoutingPolicy`** (hanya untuk hit Tier-0; dijalankan di mode **ENFORCE**; di mode **ASK**, yang dipakai `.env.example`, `OVERRIDE_ACTION` menjadi pertanyaan balik (kecuali antara mutasi, cek boros, dan Quest: model langsung diikuti) dan `REJECT_OUT_OF_SCOPE` membuang tebakan kata kunci; **SHADOW** = log saja)
 
 | Keputusan | Kondisi |
 |---|---|
@@ -1486,7 +1521,7 @@ flowchart LR
     P --> T["train_and_export_onnx.py<br/>--calibrate --cv"]
     T --> O["model.quant.onnx + tokenizer + labels.json (temperature)<br/>+ eval_report.json + model.sha256"]
     T --> K["export_known_words.py → nlu/known-words.txt"]
-    O --> GR["GitHub Release (nlu-model-v3)"]
+    O --> GR["GitHub Release (2.0)"]
     GR --> F["scripts/fetch-model.sh / fetch-model.ps1 → models/nara-intent-onnx/"]
     F --> RT["OnnxLocalNluProvider (runtime)"]
 ```
@@ -1494,7 +1529,7 @@ flowchart LR
 - File `.onnx` (~120 MB) di-gitignore; sisa file model ikut di-commit.
 - Unduh model setelah clone: `scripts/fetch-model.sh` (macOS/Linux) atau, di Windows tanpa Git Bash, `powershell -ExecutionPolicy Bypass -File scripts\fetch-model.ps1`. Keduanya memverifikasi sha256 dan memakai `gh` bila sudah login (wajib untuk repo private).
 - Evaluasi memakai `nlp-training/eval/holdout.jsonl` (196 kalimat).
-- Detail lengkap: [NLU_ASSISTANT.md](./NLU_ASSISTANT.md) dan [nlp-training/README.md](../nlp-training/README.md).
+- Detail lengkap: [NLU_ASSISTANT.md](./docs/NLU_ASSISTANT.md) dan [nlp-training/README.md](./nlp-training/README.md).
 
 ---
 
@@ -1502,8 +1537,9 @@ flowchart LR
 
 ### 9.1 Environment Variables (`application.yml`)
 
-| Property | Env | Default |
+| Property | Env | Nilai contoh (wajib diset di `.env`) |
 |---|---|---|
+| `server.address` | `SERVER_ADDRESS` | `0.0.0.0` |
 | `server.port` | `SERVER_PORT` | 8080 |
 | `spring.profiles.active` | `SPRING_PROFILES_ACTIVE` | `dev` |
 | datasource URL | `SPRING_DATASOURCE_URL` / `ORACLE_HOST`, `ORACLE_PORT`, `ORACLE_SERVICE` | `localhost:1521/FREEPDB1` |
@@ -1524,7 +1560,7 @@ flowchart LR
 | `nara.ai.onnx.confidence-threshold` | `NARA_AI_ONNX_CONFIDENCE_THRESHOLD` | 0.60 |
 | `nara.ai.onnx.margin-threshold` | `NARA_AI_ONNX_MARGIN_THRESHOLD` | 0.20 |
 | `nara.ai.onnx.max-length` | `NARA_AI_ONNX_MAX_LENGTH` | 64 |
-| `nara.ai.onnx.routing-mode` | `NARA_AI_ONNX_ROUTING_MODE` | `shadow` (`off` \| `enforce`) |
+| `nara.ai.onnx.routing-mode` | `NARA_AI_ONNX_ROUTING_MODE` | `ask` (`off` \| `shadow` \| `ask` \| `enforce`) |
 | `nara.ai.stt.provider` | `NARA_AI_STT_PROVIDER` | `openai-compatible` |
 | `nara.ai.stt.base-url` / `api-key` | `NARA_AI_STT_BASE_URL` / `NARA_AI_STT_API_KEY` | `https://api.groq.com/openai/v1` (Groq Whisper, free tier) / wajib diisi sendiri; key chat hanya dipakai jika base-url STT dikosongkan (host sama dengan chat) |
 | `nara.ai.stt.model` | `NARA_AI_STT_MODEL` | `whisper-large-v3-turbo` |
@@ -1613,7 +1649,7 @@ nara-services/
 |---|---|
 | Bank | 009 BNI (home), 022 CIMB NIAGA, 014 BCA, 008 MANDIRI, 002 BRI |
 | Metode transfer | INTERNAL (fee 0, maks 500 jt), BI_FAST (2.500, maks 250 jt), REALTIME_ONLINE (6.500, maks 100 jt) |
-| E-wallet provider | GOPAY, OVO, DANA, SHOPEEPAY, LINKAJA (admin fee 1.000, top-up 10rb–10 jt) |
+| E-wallet provider | GOPAY, OVO, LINKAJA (biaya top-up dari `NARA_EWALLET_ADMIN_FEE`, default 1.500, kecuali `admin_fee` provider diisi admin; top-up 10rb–10 jt) |
 
 **Data `usr_01`**
 
@@ -1623,13 +1659,19 @@ nara-services/
 | Recipient | ANDI WIJAYA (CIMB), SITI RAHMAWATI (BNI), RAMA PRATAMA, DEWI LESTARI, FAJAR NUGROHO, ANDI PRATAMA (BNI, saved). Dua "Andi" dipakai untuk test disambiguation |
 | E-wallet | GoPay 081200001111 (150rb), OVO (75rb), LinkAja (unlinked) |
 | Ledger | ~28 entri Jun–Des 2026 (termasuk 1 PENDING dan 1 FAILED). FOOD_BEVERAGE Desember 980rb vs baseline 750rb (+30,7%), sehingga anomali langsung terpicu |
-| Gamification | Level 3 (320/500 XP), streak 6, 7 badge (3 unlocked), quest `q_food_01` & `q_shop_01` (OFFERED), `q_daily_s5` (ACTIVE 3/3), voucher `vch_starter` 10rb, template `QST_HEMAT_TRANSPORT` (belum publish) |
+| Gamification | Level 3 (320/500 XP), streak 6, 7 badge (3 unlocked), quest `q_food_01` & `q_shop_01` (OFFERED, periode relatif +7/+30 hari), `q_daily_s5` (ACTIVE 3/3, siap klaim), voucher `vch_starter` 10rb (+30 hari), template `QST_HEMAT_TRANSPORT` (belum publish) |
 
 ### 9.5 Testing
 
 ```bash
-./mvnw clean test     # butuh Oracle lokal (docker compose) — TIDAK memakai Testcontainers
+# Unit test saja (tanpa Oracle, aman dijalankan kapan pun)
+./mvnw -Dtest='!*IntegrationTest' -Dsurefire.failIfNoSpecifiedTests=false test
+
+# Semua test, termasuk integration (butuh Oracle lokal lewat docker compose; tidak memakai Testcontainers)
+./mvnw clean test
 ```
+
+> **Perhatian:** integration test memakai database yang sama dengan backend lokal dan demo. Test ini mengembalikan saldo `acc_01` ke 12.500.000 dan meninggalkan transfer serta top-up uji di riwayat. Jangan jalankan suite penuh di database yang sedang dipakai demo; pakai perintah unit di atas. Pola `-Dtest='!id.bni.nara.integration.*'` **tidak** mengecualikan integration test.
 
 **Integration test** (`src/test/java/id/bni/nara/integration/`; `@SpringBootTest`, Oracle asli, reset data via JdbcTemplate)
 
@@ -1651,7 +1693,6 @@ Total 318 test (304 unit, 14 integrasi), hijau per 21 Desember 2026 dengan Oracl
 
 > `OnnxTemperatureTest`, `NluRoutingPolicyTest`, dan `RoutingReplayTest` otomatis **skip** (`assumeTrue`) jika model ONNX belum di-fetch. `RoutingReplayTest` juga skip jika split dataset belum dibuat (`uv run prepare_dataset.py`).
 
-Testing manual: [Postman collection](./NARA_ALP_Full_Postman_Collection.json) + [environment lokal](./NARA_ALP_Local.postman_environment.json), atau [API_TESTING_CURL.md](./API_TESTING_CURL.md).
 
 ---
 
@@ -1663,15 +1704,16 @@ Temuan berdasarkan kode saat ini. Berguna sebagai backlog atau catatan saat inte
 |---|---|---|
 | 1 | Transfer | Transfer (termasuk INTERNAL ke sesama nasabah NARA) **hanya mendebit pengirim**. Tidak ada leg kredit ke rekening penerima |
 | 2 | Transfer | Status langsung ditulis `SUCCESS` (simulasi switching). Jalur `FAILED` belum dipakai engine |
-| 3 | View | `v_all_transactions` hanya berisi baris `SUCCESS`, sehingga PENDING/FAILED tidak pernah muncul di insights/wrapped/assistant. Ini berbeda dengan [NLU_ASSISTANT.md](./NLU_ASSISTANT.md) §11, dan filter `status <> 'FAILED'` di `handleMutationQuery` jadi tidak berpengaruh. Riwayat transaksi (`/transactions/history`) tetap menampilkan semua status karena membaca ledger langsung |
+| 3 | View | `v_all_transactions` hanya berisi baris `SUCCESS`, sehingga PENDING/FAILED tidak pernah muncul di insights/wrapped/assistant. Ini berbeda dengan [NLU_ASSISTANT.md](./docs/NLU_ASSISTANT.md) §11, dan filter `status <> 'FAILED'` di `handleMutationQuery` jadi tidak berpengaruh. Riwayat transaksi (`/transactions/history`) tetap menampilkan semua status karena membaca ledger langsung |
 | 4 | Fee top-up | Sudah ditangani: flow top-up memakai `EWALLET_PROVIDERS.admin_fee` bila > 0, fallback `NARA_EWALLET_ADMIN_FEE` (default 1.500); draf memakai fee yang tersimpan saat draf dibuat |
 | 5 | Insights | Feedback highlight disimpan in-memory (`ConcurrentHashMap`), sehingga hilang saat restart dan tidak tersinkron antar instance |
 | 6 | Rate limit | Bucket in-memory per instance. Untuk horizontal scaling perlu backend terdistribusi |
 | 7 | Assistant | Field `intentHint` di request chat diterima tetapi belum dipakai |
 | 8 | Assistant | Sudah ditangani di docs: `NLU_ASSISTANT.md` §1 dan §6.6 di sini menjelaskan LLM cloud nonaktif (`onnx-local` + `cloud-fallback-enabled=false`), fallback aktif = ONNX. STT tetap lewat Whisper cloud (Groq) |
-| 9 | Gamification | Redeem voucher tidak mengecek `expires_at`. Status/tipe quest masih berupa string literal (belum enum) |
+| 9 | Gamification | Sudah ditangani: redeem voucher dan klaim/terima quest kini mengecek `expires_at`. Sisa: status/tipe quest masih berupa string literal (belum enum); streak dan kelas finansial belum diperbarui otomatis |
 | 10 | Kode | `TransactionMethodLabelEnum` terduplikasi di `insights` dan `transactions` |
 | 11 | Auth | Belum ada endpoint register, ganti PIN, dan lupa PIN. User hanya berasal dari seed |
 | 12 | Compat | Recurring, split-bill, dan QRIS masih stub (503) |
 | 13 | Deployment | Image Docker tidak membawa model ONNX. `docker-compose.yml` belum memuat service backend |
 | 14 | Dokumentasi | ERD `.drawio` usang (lihat §7.8). Acuan resmi adalah migrasi Flyway |
+| 15 | Assistant | Sudah ditangani (22 Des 2026): pertanyaan mutasi di chat yang menemukan transaksi sempat selalu 500 karena query native mengembalikan `TIMESTAMPTZ` mentah. Query native yang membaca kolom waktu kini memakai `SYS_EXTRACT_UTC` (TSD `DM-04`, N-22) |

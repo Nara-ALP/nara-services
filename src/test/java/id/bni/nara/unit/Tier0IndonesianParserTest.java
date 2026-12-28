@@ -129,6 +129,14 @@ class Tier0IndonesianParserTest {
     }
 
     @Test
+    void keepsThePurposeAndLoneLettersOutOfTheRecipient() {
+        assertThat(parser.parse("transfer ke siti 50rb buat bayar utang").recipientAlias()).isEqualTo("siti");
+        assertThat(parser.parse("kirim siti 50rb untuk jajan").recipientAlias()).isEqualTo("siti");
+        assertThat(parser.parse("transfer ke s 50rb").recipientAlias()).isNull();
+        assertThat(parser.parse("transfre ke siti limapuluh ribu").amount()).isEqualTo(50_000L);
+    }
+
+    @Test
     void stripsTrailingConversationalFillersFromRecipient() {
         assertThat(parser.parse("transfer ke andi 200k aja").recipientAlias()).isEqualTo("andi");
         assertThat(parser.parse("kirim ke budi 50rb deh").recipientAlias()).isEqualTo("budi");
@@ -162,6 +170,24 @@ class Tier0IndonesianParserTest {
     }
 
     @Test
+    void payingOnePersonForASharedCostIsATransferNotASplitBill() {
+        for (String s : new String[]{"kirim 75rb ke dimas buat patungan sewa lapangan", "split bill makan tadi send ke dimas 75rb",
+                "bayar patungan kado ke dimas, 75rb ya", "duit patungan 75rb kasih ke dimas"}) {
+            var r = parser.parse(s);
+            assertThat(r.action()).as(s).isEqualTo(ParsedAction.TRANSFER);
+            assertThat(r.amount()).as(s).isEqualTo(75_000L);
+            assertThat(r.recipientAlias()).as(s).isEqualToIgnoringCase("dimas");
+        }
+        for (String s : new String[]{"patungan makan 360rb berempat berapa per orang?", "split bill 100rb dibagi 3",
+                "bagi tagihan 150rb ke dimas", "split bill 200rb ke dimas dan rani", "patungan 200rb ke dimas, rani, joko",
+                "patungan 300rb ke 3 orang", "mau patungan makan", "patungan ke dimas"}) {
+            assertThat(parser.parse(s).action()).as(s).isEqualTo(ParsedAction.SPLIT_BILL);
+        }
+        assertThat(parser.parse("berapa kali aku transfer patungan ke dimas").action()).isEqualTo(ParsedAction.MUTATION_QUERY);
+        assertThat(parser.parse("tiap bulan kirim patungan wifi 75rb ke dimas").action()).isEqualTo(ParsedAction.RECURRING);
+    }
+
+    @Test
     void realWordsAreNeverRewrittenAsKeywordTypos() {
         // Each of these used to be "corrected" into an intent keyword.
         for (String word : new String[]{"tabungan", "beberapa", "bersama", "rencana", "program", "dikirim", "dibayar",
@@ -179,7 +205,27 @@ class Tier0IndonesianParserTest {
     void typoNormalizationOnlyTouchesIntentedTyposAcrossTheWholeDataset() throws Exception {
         // Intentional, meaning-preserving rewrites: a typo of "transfer" and "-ku" possessive forms of keywords.
         java.util.Set<String> allowed = java.util.Set.of("trnsfer->transfer", "ewalletku->ewallet",
-                "pengeluaranku->pengeluaran", "tantanganku->tantangan", "pemasukanku->pemasukan");
+                "pengeluaranku->pengeluaran", "tantanganku->tantangan", "pemasukanku->pemasukan",
+                // Speech-style typos added from the Dec 2026 chat probe (eval/candidates_probe.csv).
+                "transfre->transfer", "trasnfer->transfer", "mutsi->mutasi",
+                // Intentional typo_slang & code_switch rows added in the 1,900-row dataset expansion.
+                "anomalies->anomali", "anomaly->anomali", "anomli->anomali", "bngkak->bengkak",
+                "borso->boros", "gopya->gopay", "kirmin->kirimin", "lencna->lencana",
+                "linkja->linkaja", "lnjakan->lonjakan", "pengluaran->pengeluaran", "pmasukan->pemasukan",
+                "pngeluaran->pengeluaran", "qest->quest", "rewad->reward", "riwyat->riwayat",
+                "tntangan->tantangan", "topap->topup", "toup->topup", "tpup->topup",
+                "trnsaksi->transaksi", "vouchers->voucher",
+                // Intentional shorthand, elongation, and hard-case typos added in the 3,800-row expansion.
+                "bengkakkk->bengkak", "bgt->banget", "blm->belum", "bln->bulan", "boroossss->boros", "borosss->boros",
+                "brp->berapa", "bwt->buat", "cuacaaa->cuaca", "donggg->dong", "enakkk->enak",
+                "ewalet->ewallet", "gimanaaa->gimana", "gmn->gimana", "gopayyy->gopay", "gopey->gopay",
+                "hadiahhh->hadiah", "hadih->hadiah", "iyaaa->iyaa", "kebocran->kebocoran",
+                "kirimkeun->kirimkan", "kirimmm->kirim", "kmrn->kemarin", "lingaja->linkaja",
+                "lonjkan->lonjakan", "lucuuu->lucu", "melonjakkk->melonjak", "melonjkk->melonjak",
+                "mgg->minggu", "yg->yang", "dr->dari", "td->tadi", "misiii->misi", "pengeluarannnn->pengeluaran", "pngluaran->pengeluaran",
+                "qeust->quest", "questtt->quest", "skrg->sekarang", "tansfer->transfer", "tgl->tanggal",
+                "topuppp->topup", "tranfser->transfer", "transefr->transfer", "transferrrr->transfer",
+                "transfers->transfer", "trnasferin->transferin", "udh->udah", "utk->untuk", "voucer->voucher");
         var mapper = new tools.jackson.databind.ObjectMapper();
         java.util.Set<String> unexpected = new java.util.TreeSet<>();
         for (String line : java.nio.file.Files.readAllLines(java.nio.file.Path.of("nlp-training/dataset_nara_nlu.jsonl"))) {
@@ -216,7 +262,11 @@ class Tier0IndonesianParserTest {
                 new Case("pengeluaran 7 hari terakhir", "7 hari terakhir", now.minusDays(7), null),
                 new Case("total jajan seminggu terakhir", "7 hari terakhir", now.minusDays(7), null),
                 new Case("mutasi 30 hari terakhir", "30 hari terakhir", now.minusDays(30), null),
-                new Case("riwayat transaksi 3 bulan terakhir", "3 bulan terakhir", now.minusMonths(3), null))) {
+                new Case("riwayat transaksi 3 bulan terakhir", "3 bulan terakhir", now.minusMonths(3), null),
+                new Case("pengeluaran tahun ini", "tahun ini (2026)", jan1(2026), null),
+                new Case("total belanja tahun lalu", "tahun lalu (2025)", jan1(2025), jan1(2026)),
+                new Case("pemasukan tahun kemarin", "tahun lalu (2025)", jan1(2025), jan1(2026)),
+                new Case("mutasi tahun 2024", "tahun 2024", jan1(2024), jan1(2025)))) {
             var crit = parser.parseMutationCriteria(c.text(), now);
             assertThat(crit.hasDateRange()).as(c.text()).isTrue();
             assertThat(crit.periodLabel()).as(c.text()).isEqualTo(c.label());
@@ -239,5 +289,81 @@ class Tier0IndonesianParserTest {
         assertThat(lastMonth.hasDateRange()).isFalse();
         assertThat(lastMonth.period()).isEqualTo("2026-11");
         assertThat(parser.parseMutationCriteria("rekap pengeluaran bulan september", now).period()).isEqualTo("2026-09");
+        // A month name wins over the year phrase.
+        assertThat(parser.parseMutationCriteria("pengeluaran november tahun ini", now).hasDateRange()).isFalse();
+    }
+
+    private static java.time.OffsetDateTime jan1(int year) {
+        return java.time.OffsetDateTime.parse(year + "-01-01T00:00:00+07:00");
+    }
+
+    @Test
+    void questionsAboutPastTransfersAreMutationQueries() {
+        for (String question : new String[]{
+                "riwayat transfer minggu lalu", "kapan terakhir aku isi saldo linkaja", "berapa kali aku topup gopay bulan ini",
+                "siapa aja yang ngirim duit ke aku bulan ini?", "last transfer gw ke dewi kapan", "ada transfer masuk hari ini gak?"}) {
+            assertThat(parser.parse(question).action()).as(question).isEqualTo(ParsedAction.MUTATION_QUERY);
+        }
+        for (String command : new String[]{
+                "transfer ke siti 50rb", "transfer lagi seperti terakhir kali ke siti", "kirim ke siti 50rb kayak yang pernah aku kirim",
+                "biaya transfer berapa total", "cara transfer ke bank lain", "ulangi transfer terakhir"}) {
+            assertThat(parser.parse(command).action()).as(command).isEqualTo(ParsedAction.TRANSFER);
+        }
+    }
+
+    @Test
+    void transferHistoryKeepsDirectionPersonAndPeriod() {
+        var toSiti = parser.parse("riwayat transfer ke siti bulan lalu").mutationCriteria();
+        assertThat(toSiti.categoryCode()).isEqualTo("OUTGOING_TRANSFER");
+        assertThat(toSiti.categoryLabel()).isEqualTo("Uang keluar ke Siti");
+        assertThat(toSiti.keywordFilter()).isEqualTo(" siti");
+
+        var fromBudi = parser.parse("apakah transfer dari pak budi minggu ini sudah masuk").mutationCriteria();
+        assertThat(fromBudi.categoryCode()).isEqualTo("INCOMING_TRANSFER");
+        assertThat(fromBudi.isIncomeQuery()).isTrue();
+        assertThat(fromBudi.keywordFilter()).isEqualTo(" budi");
+
+        // "mama" is a contact alias, not the holder name in the ledger: filtering on it would wrongly report Rp0.
+        assertThat(parser.parse("udah berapa kali aku kirim ke mama tahun ini").mutationCriteria().keywordFilter()).isNull();
+        assertThat(parser.parse("terakhir kali aku kirim duit ke siti tanggal berapa").mutationCriteria().periodLabel())
+                .isEqualTo("12 bulan terakhir");
+    }
+
+    @Test
+    void recipientNameStopsAtTheAmountAndSkipsTimeWords() {
+        for (String[] c : new String[][]{
+                {"tf ke andi 80000 bensin motor", "andi"},
+                {"kirim ke siti dua ratus ribu bayar arisan", "siti"},
+                {"transfer ke nenek 150rb skrg", "nenek"},
+                {"kirimin moci 25rb barusan", "moci"},
+                {"transfer 50rb siti", "siti"},
+                {"kirim uang 50rb siti", "siti"},
+                {"transfer ke budi santoso 100rb", "budi santoso"}}) {
+            assertThat(parser.parse(c[0]).recipientAlias()).as(c[0]).isEqualTo(c[1]);
+        }
+    }
+
+    @Test
+    void mutationKeepsMerchantAndIncomingDirection() {
+        assertThat(parser.parseMutationCriteria("total grabfood november berapa").keywordFilter()).isEqualTo("grabfood");
+        assertThat(parser.parseMutationCriteria("kapan terakhir bayar pdam").keywordFilter()).isEqualTo("pdam");
+        assertThat(parser.parseMutationCriteria("duit yang masuk minggu ini").isIncomeQuery()).isTrue();
+        assertThat(parser.parseMutationCriteria("pengeluaran yang masuk kategori hiburan").isIncomeQuery()).isFalse();
+    }
+
+    @Test
+    void questionAboutOneAmountLooksThatTransactionUp() {
+        var debit = parser.parse("kepotong 27.500 itu buat apa ya");
+        assertThat(debit.action()).isEqualTo(ParsedAction.MUTATION_QUERY);
+        assertThat(debit.mutationCriteria().exactAmount()).isEqualTo(27_500L);
+        assertThat(debit.mutationCriteria().isIncomeQuery()).isFalse();
+
+        var credit = parser.parse("ada yg masuk 1,2jt dr siapa tuh");
+        assertThat(credit.mutationCriteria().exactAmount()).isEqualTo(1_200_000L);
+        assertThat(credit.mutationCriteria().isIncomeQuery()).isTrue();
+
+        assertThat(parser.parse("transaksi di atas 300rb bulan ini apa aja").mutationCriteria().exactAmount()).isNull();
+        assertThat(parser.parse("transfer ke siti 50rb").action()).isEqualTo(ParsedAction.TRANSFER);
+        assertThat(parser.parse("kirim 50rb ke siti, dia lagi ga ada uang masuk").action()).isEqualTo(ParsedAction.TRANSFER);
     }
 }

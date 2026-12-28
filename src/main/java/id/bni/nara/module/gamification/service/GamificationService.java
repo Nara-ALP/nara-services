@@ -4,9 +4,13 @@ import id.bni.nara.common.constants.ErrorCodeEnum;
 import id.bni.nara.common.exception.error.BusinessException;
 import id.bni.nara.common.util.CryptoHashUtil;
 import id.bni.nara.common.util.WibTimeUtil;
+import id.bni.nara.module.gamification.mapper.GamificationMapper;
+import id.bni.nara.module.gamification.model.constants.GamificationPolicyEnum;
+import id.bni.nara.module.gamification.model.constants.QuestStatusEnum;
+import id.bni.nara.module.gamification.model.constants.QuestTypeEnum;
+import id.bni.nara.module.gamification.model.constants.VoucherStatusEnum;
 import id.bni.nara.module.gamification.model.dto.response.AssistantRpgProfileDto;
 import id.bni.nara.module.gamification.model.dto.response.BadgeItemDto;
-import id.bni.nara.module.gamification.model.dto.response.FinancialClassDto;
 import id.bni.nara.module.gamification.model.dto.response.QuestItemDto;
 import id.bni.nara.module.gamification.model.dto.response.RewardsWalletDataDto;
 import id.bni.nara.module.gamification.model.dto.response.VoucherItemDto;
@@ -18,16 +22,16 @@ import id.bni.nara.module.gamification.repository.RpgProfileRepository;
 import id.bni.nara.module.gamification.repository.UserBadgeRepository;
 import id.bni.nara.module.gamification.repository.UserQuestRepository;
 import id.bni.nara.module.gamification.repository.UserVoucherRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
-import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,15 +39,29 @@ import java.util.Map;
 @Service
 public class GamificationService {
 
-    private static final int QUEST_CLAIM_XP = 150;
-    private static final int BADGE_UNLOCK_XP = 25;
-    private static final String DEFAULT_BADGE_TITLE = "Lencana Spesial";
-
     private final UserQuestRepository userQuestRepository;
     private final UserBadgeRepository userBadgeRepository;
     private final UserVoucherRepository userVoucherRepository;
     private final RpgProfileRepository rpgProfileRepository;
     private final ObjectMapper objectMapper;
+    private final GamificationMapper gamificationMapper;
+
+    @Autowired
+    public GamificationService(
+            UserQuestRepository userQuestRepository,
+            UserBadgeRepository userBadgeRepository,
+            UserVoucherRepository userVoucherRepository,
+            RpgProfileRepository rpgProfileRepository,
+            ObjectMapper objectMapper,
+            GamificationMapper gamificationMapper
+    ) {
+        this.userQuestRepository = userQuestRepository;
+        this.userBadgeRepository = userBadgeRepository;
+        this.userVoucherRepository = userVoucherRepository;
+        this.rpgProfileRepository = rpgProfileRepository;
+        this.objectMapper = objectMapper;
+        this.gamificationMapper = gamificationMapper;
+    }
 
     public GamificationService(
             UserQuestRepository userQuestRepository,
@@ -52,11 +70,14 @@ public class GamificationService {
             RpgProfileRepository rpgProfileRepository,
             ObjectMapper objectMapper
     ) {
-        this.userQuestRepository = userQuestRepository;
-        this.userBadgeRepository = userBadgeRepository;
-        this.userVoucherRepository = userVoucherRepository;
-        this.rpgProfileRepository = rpgProfileRepository;
-        this.objectMapper = objectMapper;
+        this(
+                userQuestRepository,
+                userBadgeRepository,
+                userVoucherRepository,
+                rpgProfileRepository,
+                objectMapper,
+                new GamificationMapper(objectMapper)
+        );
     }
 
     @Transactional(readOnly = true)
@@ -71,8 +92,16 @@ public class GamificationService {
     @Transactional
     public QuestItemDto acceptQuest(String userId, String questId) {
         UserQuest quest = findQuestForUpdate(userId, questId);
-        if ("OFFERED".equals(quest.getStatus())) {
-            quest.setStatus("ACTIVE");
+        if (QuestStatusEnum.OFFERED.name().equals(quest.getStatus())) {
+            OffsetDateTime now = WibTimeUtil.nowWib();
+            if (isExpired(quest, now)) {
+                throw new BusinessException(HttpStatus.UNPROCESSABLE_CONTENT, ErrorCodeEnum.VALIDATION_ERROR,
+                        "Quest ini sudah berakhir dan tidak bisa diterima lagi.");
+            }
+            quest.setStatus(QuestStatusEnum.ACTIVE.name());
+            if (QuestTypeEnum.SPEND_CAP.name().equals(quest.getQuestType())) {
+                refreshSpendFromLedger(userId, quest, now);
+            }
         }
         return loadQuests(userId).stream()
                 .filter(q -> q.id().equals(questId))
@@ -85,35 +114,28 @@ public class GamificationService {
         UserQuest quest = findQuestForUpdate(userId, questId);
 
         String status = quest.getStatus();
-        if ("CLAIMED".equals(status)) {
+        if (QuestStatusEnum.CLAIMED.name().equals(status)) {
             throw new BusinessException(ErrorCodeEnum.DUPLICATE_TRANSACTION, "Hadiah quest ini sudah pernah diklaim.");
         }
-        if ("OFFERED".equals(status)) {
+        if (QuestStatusEnum.OFFERED.name().equals(status)) {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_CONTENT, ErrorCodeEnum.VALIDATION_ERROR,
                     "Terima quest terlebih dahulu sebelum mengklaim hadiah.");
         }
 
-        if ("SPEND_CAP".equals(quest.getQuestType())) {
-            long limit = toLong(quest.getTargetLimit());
-            long spend = toLong(quest.getCurrentSpend());
-            if (spend > limit) {
-                throw new BusinessException(HttpStatus.UNPROCESSABLE_CONTENT, ErrorCodeEnum.VALIDATION_ERROR,
-                        "Pengeluaran sudah melebihi batas hemat quest ini.");
-            }
-        } else {
-            int targetCount = toInt(quest.getTargetCount());
-            int currentCount = toInt(quest.getCurrentCount());
-            if (currentCount < targetCount) {
-                throw new BusinessException(HttpStatus.UNPROCESSABLE_CONTENT, ErrorCodeEnum.VALIDATION_ERROR,
-                        "Progres aktivitas belum mencapai target (" + currentCount + "/" + targetCount + ").");
-            }
+        OffsetDateTime now = WibTimeUtil.nowWib();
+        if (QuestTypeEnum.SPEND_CAP.name().equals(quest.getQuestType()) && isExpired(quest, now)) {
+            // The cap is judged on the whole period, so recount it from the ledger before paying out.
+            refreshSpendFromLedger(userId, quest, quest.getExpiresAt());
+        }
+        String rejection = claimRejection(quest, now);
+        if (rejection != null) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_CONTENT, ErrorCodeEnum.VALIDATION_ERROR, rejection);
         }
 
-        OffsetDateTime now = WibTimeUtil.nowWib();
-        quest.setStatus("CLAIMED");
+        quest.setStatus(QuestStatusEnum.CLAIMED.name());
         quest.setClaimedAt(now);
 
-        int xpGain = QUEST_CLAIM_XP;
+        int xpGain = GamificationPolicyEnum.QUEST_CLAIM_XP.getValue();
         String rewardBadgeCode = quest.getRewardBadgeCode();
         if (rewardBadgeCode != null && !rewardBadgeCode.isBlank()) {
             UserBadge badge = userBadgeRepository.findByUserIdAndBadgeCodeForUpdate(userId, rewardBadgeCode)
@@ -122,21 +144,21 @@ public class GamificationService {
                 badge.setProgressCurrent(badge.getProgressTarget());
                 badge.setIsUnlocked(1);
                 badge.setUnlockedAt(now);
-                xpGain += BADGE_UNLOCK_XP;
+                xpGain += GamificationPolicyEnum.BADGE_UNLOCK_XP.getValue();
             }
         }
 
         awardHealthyXp(userId, xpGain, now);
 
         UserVoucher voucher = new UserVoucher();
-        voucher.setId("vch_" + CryptoHashUtil.newUuid().substring(0, 8));
+        voucher.setId(GamificationPolicyEnum.VOUCHER_ID_PREFIX + CryptoHashUtil.newUuid().substring(0, 8));
         voucher.setUserId(userId);
         voucher.setSourceQuestId(questId);
         voucher.setTitle(quest.getRewardVoucherTitle());
-        voucher.setMerchantScope("Tenant Partner BNI & QRIS");
+        voucher.setMerchantScope(GamificationPolicyEnum.DEFAULT_MERCHANT_SCOPE);
         voucher.setDiscountAmount(quest.getRewardDiscountAmount());
-        voucher.setStatus("AVAILABLE");
-        voucher.setExpiresAt(now.plusDays(30));
+        voucher.setStatus(VoucherStatusEnum.AVAILABLE.name());
+        voucher.setExpiresAt(now.plusDays(GamificationPolicyEnum.VOUCHER_VALIDITY_DAYS.getValue()));
         voucher.setCreatedAt(now);
         try {
             // Flush now so a unique-constraint violation surfaces here, not at commit.
@@ -153,18 +175,23 @@ public class GamificationService {
         UserVoucher voucher = userVoucherRepository.findByIdAndUserIdForUpdate(voucherId, userId)
                 .orElseThrow(() -> new BusinessException(
                         HttpStatus.NOT_FOUND, ErrorCodeEnum.RECIPIENT_NOT_FOUND, "Voucher tidak ditemukan."));
-        if ("USED".equals(voucher.getStatus())) {
+        if (VoucherStatusEnum.USED.name().equals(voucher.getStatus())) {
             throw new BusinessException(ErrorCodeEnum.DUPLICATE_TRANSACTION, "Voucher ini sudah pernah digunakan.");
         }
-        voucher.setStatus("USED");
-        voucher.setUsedAt(WibTimeUtil.nowWib());
-        return toVoucherDto(voucher);
+        OffsetDateTime now = WibTimeUtil.nowWib();
+        if (voucher.getExpiresAt() != null && !now.isBefore(voucher.getExpiresAt())) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_CONTENT, ErrorCodeEnum.VALIDATION_ERROR,
+                    "Voucher ini sudah kedaluwarsa.");
+        }
+        voucher.setStatus(VoucherStatusEnum.USED.name());
+        voucher.setUsedAt(now);
+        return gamificationMapper.toVoucherDto(voucher);
     }
 
     @Transactional
     public RewardsWalletDataDto updatePinnedBadges(String userId, List<String> pinnedBadgeIds) {
         List<String> requested = pinnedBadgeIds == null ? List.of() : pinnedBadgeIds;
-        if (requested.size() > 3) {
+        if (requested.size() > GamificationPolicyEnum.MAX_PINNED_BADGES.getValue()) {
             throw new BusinessException(ErrorCodeEnum.VALIDATION_ERROR, "Maksimal hanya 3 badge yang dapat dipajang di Beranda.");
         }
         List<String> unlockedIds = userBadgeRepository.findUnlockedIdsByUserId(userId);
@@ -190,29 +217,46 @@ public class GamificationService {
         }
         return userQuestRepository.findByUserIdOrderByCreatedAtAsc(userId).stream()
                 .map(quest -> {
-                    OffsetDateTime exp = quest.getExpiresAt();
-                    int remDays = exp != null ? (int) Math.max(0, ChronoUnit.DAYS.between(now, exp)) : 0;
-                    String badgeTitle = quest.getRewardBadgeCode() != null
-                            ? badgeTitleByCode.getOrDefault(quest.getRewardBadgeCode(), DEFAULT_BADGE_TITLE)
-                            : DEFAULT_BADGE_TITLE;
-                    return new QuestItemDto(
-                            quest.getId(),
-                            quest.getCategoryCode(),
-                            quest.getTitle(),
-                            quest.getDescription() != null ? quest.getDescription() : quest.getTitle(),
-                            toLong(quest.getTargetLimit()),
-                            toLong(quest.getCurrentSpend()),
-                            remDays,
-                            badgeTitle,
-                            quest.getRewardVoucherTitle(),
-                            toLong(quest.getRewardDiscountAmount()),
-                            quest.getStatus(),
-                            quest.getQuestType(),
-                            quest.getTargetCount(),
-                            quest.getCurrentCount() != null ? quest.getCurrentCount() : 0
-                    );
+                    boolean claimable = (QuestStatusEnum.ACTIVE.name().equals(quest.getStatus())
+                            || QuestStatusEnum.COMPLETED.name().equals(quest.getStatus()))
+                            && claimRejection(quest, now) == null;
+                    return gamificationMapper.toQuestDto(quest, badgeTitleByCode, now, claimable, isExpired(quest, now));
                 })
                 .toList();
+    }
+
+    private static String claimRejection(UserQuest quest, OffsetDateTime now) {
+        if (QuestTypeEnum.SPEND_CAP.name().equals(quest.getQuestType())) {
+            if (!isExpired(quest, now)) {
+                return "Quest batas belanja baru bisa diklaim setelah periodenya berakhir ("
+                        + WibTimeUtil.formatShortDate(quest.getExpiresAt()) + ").";
+            }
+            if (GamificationMapper.toLong(quest.getCurrentSpend()) > GamificationMapper.toLong(quest.getTargetLimit())) {
+                return "Pengeluaran sudah melebihi batas belanja quest ini.";
+            }
+            return null;
+        }
+        int targetCount = GamificationMapper.toInt(quest.getTargetCount());
+        int currentCount = GamificationMapper.toInt(quest.getCurrentCount());
+        return currentCount < targetCount
+                ? "Progres aktivitas belum mencapai target (" + currentCount + "/" + targetCount + ")."
+                : null;
+    }
+
+    private static boolean isExpired(UserQuest quest, OffsetDateTime now) {
+        return quest.getExpiresAt() != null && !now.isBefore(quest.getExpiresAt());
+    }
+
+    private void refreshSpendFromLedger(String userId, UserQuest quest, OffsetDateTime until) {
+        if (quest.getCreatedAt() == null || until == null) {
+            return;
+        }
+        BigDecimal ledgerSpend = userQuestRepository.sumSpendInWindow(
+                userId, quest.getCategoryCode(), quest.getCreatedAt(), until);
+        BigDecimal stored = quest.getCurrentSpend() == null ? BigDecimal.ZERO : quest.getCurrentSpend();
+        if (ledgerSpend != null && ledgerSpend.compareTo(stored) > 0) {
+            quest.setCurrentSpend(ledgerSpend);
+        }
     }
 
     private UserQuest findQuestForUpdate(String userId, String questId) {
@@ -226,14 +270,14 @@ public class GamificationService {
         if (profile == null) {
             return;
         }
-        int level = toInt(profile.getRpgLevel());
-        int xp = toInt(profile.getXp()) + xpDelta;
-        int nextLevelXp = toInt(profile.getNextLevelXp());
+        int level = GamificationMapper.toInt(profile.getRpgLevel());
+        int xp = GamificationMapper.toInt(profile.getXp()) + xpDelta;
+        int nextLevelXp = GamificationMapper.toInt(profile.getNextLevelXp());
 
         while (xp >= nextLevelXp) {
             xp -= nextLevelXp;
             level += 1;
-            nextLevelXp += 150;
+            nextLevelXp += GamificationPolicyEnum.LEVEL_UP_XP_STEP.getValue();
         }
 
         profile.setRpgLevel(level);
@@ -245,76 +289,42 @@ public class GamificationService {
     private AssistantRpgProfileDto loadProfile(String userId) {
         RpgProfile profile = rpgProfileRepository.findById(userId).orElse(null);
         if (profile == null) {
-            return new AssistantRpgProfileDto(1, 0, 200, 0, List.of(),
-                    new FinancialClassDto("THE_STRATEGIST", "The Strategist",
-                            "Aktif menjaga keseimbangan transaksi harian dan menyisihkan aset."));
+            return gamificationMapper.toDefaultRpgProfileDto();
         }
-        List<String> pinned = List.of();
-        if (profile.getPinnedBadgeIdsJson() != null) {
-            try {
-                pinned = objectMapper.readValue(profile.getPinnedBadgeIdsJson(), new TypeReference<>() {});
-            } catch (Exception ignored) {
-                pinned = List.of();
+        return gamificationMapper.toRpgProfileDto(profile, currentStreak(userId));
+    }
+
+    private int currentStreak(String userId) {
+        LocalDate today = WibTimeUtil.nowWib().toLocalDate();
+        List<LocalDate> days = rpgProfileRepository
+                .findActiveDaysWibSince(userId, WibTimeUtil.nowWib().minusDays(GamificationPolicyEnum.STREAK_LOOKBACK_DAYS.getValue()))
+                .stream().map(LocalDate::parse).toList();
+        return countStreak(days, today);
+    }
+
+    public static int countStreak(List<LocalDate> daysDesc, LocalDate today) {
+        if (daysDesc.isEmpty() || daysDesc.getFirst().isBefore(today.minusDays(1))) {
+            return 0;
+        }
+        int streak = 1;
+        for (int i = 1; i < daysDesc.size(); i++) {
+            if (!daysDesc.get(i).equals(daysDesc.get(i - 1).minusDays(1))) {
+                break;
             }
+            streak++;
         }
-        return new AssistantRpgProfileDto(
-                toInt(profile.getRpgLevel()),
-                toInt(profile.getXp()),
-                toInt(profile.getNextLevelXp()),
-                toInt(profile.getStreakDays()),
-                pinned,
-                financialClassMeta(String.valueOf(profile.getFinancialClassCode()))
-        );
+        return streak;
     }
 
     private List<BadgeItemDto> loadBadges(String userId) {
         return userBadgeRepository.findAllByUserIdOrdered(userId).stream()
-                .map(b -> new BadgeItemDto(
-                        b.getId(),
-                        b.getTitle(),
-                        b.getDescription() != null ? b.getDescription() : "",
-                        b.getIconKey(),
-                        b.getTier(),
-                        b.getCategory(),
-                        toInt(b.getProgressCurrent()),
-                        toInt(b.getProgressTarget()),
-                        b.isUnlockedBadge(),
-                        b.getUnlockedAt() != null ? WibTimeUtil.formatShortDate(b.getUnlockedAt()) : null
-                ))
+                .map(gamificationMapper::toBadgeDto)
                 .toList();
     }
 
     private List<VoucherItemDto> loadVouchers(String userId) {
         return userVoucherRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
-                .map(this::toVoucherDto)
+                .map(gamificationMapper::toVoucherDto)
                 .toList();
-    }
-
-    private VoucherItemDto toVoucherDto(UserVoucher v) {
-        OffsetDateTime exp = v.getExpiresAt();
-        return new VoucherItemDto(
-                v.getId(),
-                v.getTitle(),
-                v.getMerchantScope(),
-                toLong(v.getDiscountAmount()),
-                exp != null ? "Berlaku s.d. " + WibTimeUtil.formatShortDate(exp) : "Berlaku",
-                v.getStatus()
-        );
-    }
-
-    private FinancialClassDto financialClassMeta(String code) {
-        return switch (code) {
-            case "THE_SAVER" -> new FinancialClassDto(code, "The Saver", "Konsisten menahan jajan harian dan menjaga batas hemat.");
-            default -> new FinancialClassDto("THE_STRATEGIST", "The Strategist",
-                    "Aktif menjaga keseimbangan transaksi harian dan menyisihkan aset Dana Pensiun.");
-        };
-    }
-
-    private static long toLong(BigDecimal val) {
-        return val == null ? 0L : val.longValue();
-    }
-
-    private static int toInt(Integer val) {
-        return val == null ? 0 : val;
     }
 }

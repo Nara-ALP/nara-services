@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
 import re
@@ -10,6 +11,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.model_selection import train_test_split
 
 ALLOWED_LABELS = (
@@ -49,6 +51,40 @@ def simulate_tier0(text: str) -> str:
 
 def normalize_text(text: str) -> str:
     return " ".join(text.lower().strip().split())
+
+
+def normalize_alnum(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def val_bucket(norm_text: str, val_fraction: float = 0.20, salt: str = "nara-nlu-val-v1") -> bool:
+    """Deterministic hash-based assignment so adding rows never shuffles existing train/val rows."""
+    digest = hashlib.sha256(f"{salt}:{norm_text}".encode("utf-8")).digest()
+    return int.from_bytes(digest[:4], "big") / 2**32 < val_fraction
+
+
+def split_train_val(
+    records: list[dict],
+    split_mode: str = "hash",
+    val_fraction: float = 0.20,
+    seed: int = 42,
+) -> tuple[list[dict], list[dict]]:
+    if split_mode == "hash":
+        train_records: list[dict] = []
+        val_records: list[dict] = []
+        for row in records:
+            if val_bucket(normalize_text(row["text"]), val_fraction=val_fraction):
+                val_records.append(row)
+            else:
+                train_records.append(row)
+        return train_records, val_records
+    labels = [r["label"] for r in records]
+    return train_test_split(
+        records,
+        test_size=val_fraction,
+        random_state=seed,
+        stratify=labels,
+    )
 
 
 # Intent-bearing words: typos are injected here first because that is where a real user's slip
@@ -101,6 +137,18 @@ def make_typo_variant(text: str, rng: random.Random) -> str:
     return " ".join(tokens)
 
 
+def near_duplicates(eval_texts: list[str], data_texts: list[str], threshold: float = 0.80) -> list[tuple[float, str, str]]:
+    """(similarity, eval text, closest dataset text) for eval rows that a dataset row nearly repeats, most similar
+    first. Cosine over character 3-5-grams, so a paraphrase that only swaps a word or adds a typo still counts."""
+    if not eval_texts or not data_texts:
+        return []
+    vectorizer = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5)).fit(data_texts)
+    sims = (vectorizer.transform(eval_texts) @ vectorizer.transform(data_texts).T).toarray()
+    best = sims.argmax(axis=1)
+    hits = [(float(sims[i][j]), eval_texts[i], data_texts[j]) for i, j in enumerate(best) if sims[i][j] >= threshold]
+    return sorted(hits, reverse=True)
+
+
 def load_holdout_norms(path: Path) -> set[str]:
     """Normalized texts of eval/holdout.jsonl (hand-written, never trained on). Validates labels and duplicates."""
     if not path.exists():
@@ -143,6 +191,9 @@ def main() -> int:
     cli = argparse.ArgumentParser(description="Validate, split and typo-augment the NARA NLU dataset")
     cli.add_argument("--typo-variants", type=int, default=1,
                      help="Typo-augmented copies per TRAIN row (0 disables augmentation)")
+    cli.add_argument("--split-mode", choices=("hash", "stratified"), default="hash",
+                     help="Deterministic hash split (stable across dataset additions) or sklearn stratified split")
+    cli.add_argument("--val-fraction", type=float, default=0.20)
     cli.add_argument("--seed", type=int, default=42)
     args = cli.parse_args()
 
@@ -192,12 +243,11 @@ def main() -> int:
     label_counts = Counter(r["label"] for r in records)
     oos_subgroups = Counter(r["subgroup"] for r in records if r["label"] == "OUT_OF_SCOPE")
 
-    labels = [r["label"] for r in records]
-    train_records, val_records = train_test_split(
+    train_records, val_records = split_train_val(
         records,
-        test_size=0.20,
-        random_state=42,
-        stratify=labels,
+        split_mode=args.split_mode,
+        val_fraction=args.val_fraction,
+        seed=args.seed,
     )
 
     train_norms = {normalize_text(r["text"]) for r in train_records}
@@ -208,13 +258,32 @@ def main() -> int:
         return 1
 
     holdout_norms = load_holdout_norms(base_dir / "eval" / "holdout.jsonl")
-    leaked = holdout_norms & (train_norms | val_norms)
+    weird_holdout_norms = load_holdout_norms(base_dir / "eval" / "holdout_weird.jsonl")
+    blind_norms = load_holdout_norms(base_dir / "eval" / "holdout_blind.jsonl")
+    all_holdout_norms = holdout_norms | weird_holdout_norms | blind_norms
+    leaked = all_holdout_norms & (train_norms | val_norms)
     if leaked:
         print(f"ERROR: Holdout leaks into train/val ({len(leaked)} rows), e.g. {sorted(leaked)[:3]}", file=sys.stderr)
         return 1
 
+    holdout_alnums = {normalize_alnum(t) for t in all_holdout_norms if normalize_alnum(t)}
+    data_alnums = {normalize_alnum(t) for t in (train_norms | val_norms) if normalize_alnum(t)}
+    near_leaked = holdout_alnums & data_alnums
+    if near_leaked:
+        print(f"ERROR: Holdout punctuation-stripped near-leak ({len(near_leaked)} rows), e.g. {sorted(near_leaked)[:3]}", file=sys.stderr)
+        return 1
+
+    # The older holdouts already have paraphrases in the dataset, so only the blind set is held to this rule.
+    near = near_duplicates(sorted(blind_norms), [r["text"].lower() for r in records])
+    if near:
+        print(f"ERROR: {len(near)} blind holdout row(s) nearly repeated in the dataset. Remove the dataset row if it "
+              "was written after the blind row, otherwise the blind row:", file=sys.stderr)
+        for sim, blind_text, data_text in near[:10]:
+            print(f"  {sim:.2f} blind: {blind_text}  <=  dataset: {data_text}", file=sys.stderr)
+        return 1
+
     augmented = augment_with_typos(
-        train_records, train_norms | val_norms | holdout_norms, args.typo_variants, args.seed)
+        train_records, train_norms | val_norms | all_holdout_norms, args.typo_variants, args.seed)
     original_train_count = len(train_records)
     train_records = train_records + augmented
 
@@ -238,6 +307,7 @@ def main() -> int:
     oos_ratio = round(label_counts["OUT_OF_SCOPE"] / total, 4)
 
     summary = {
+        "split_mode": args.split_mode,
         "total_samples": total,
         "train_samples": len(train_records),
         "train_original_samples": original_train_count,
@@ -254,6 +324,7 @@ def main() -> int:
             for lbl in ALLOWED_LABELS
         },
         "holdout_samples": len(holdout_norms),
+        "holdout_blind_samples": len(blind_norms),
         "oos_subgroups": dict(sorted(oos_subgroups.items())),
         "diagnostics": {
             "tier0_unknown_count": tier0_unknown_count,

@@ -17,6 +17,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Comparator;
+import java.time.OffsetDateTime;
 import java.time.YearMonth;
 import java.util.HashMap;
 import java.util.List;
@@ -24,6 +25,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -84,9 +86,9 @@ class AssistantGamificationWrappedIntegrationTest {
     /** Mirrors R__demo_seed.sql for usr_01's quests, quest vouchers, initially locked badges and RPG profile. */
     private void resetGamificationToSeed() {
         jdbcTemplate.update("DELETE FROM USER_VOUCHERS WHERE user_id = 'usr_01' AND source_quest_id IN ('q_food_01', 'q_shop_01', 'q_daily_s5')");
-        jdbcTemplate.update("UPDATE USER_QUESTS SET status = 'OFFERED', claimed_at = NULL, current_spend = 185000, current_count = 0 WHERE id = 'q_food_01'");
-        jdbcTemplate.update("UPDATE USER_QUESTS SET status = 'OFFERED', claimed_at = NULL, current_spend = 120000, current_count = 0 WHERE id = 'q_shop_01'");
-        jdbcTemplate.update("UPDATE USER_QUESTS SET status = 'ACTIVE', claimed_at = NULL, current_spend = 0, current_count = 3 WHERE id = 'q_daily_s5'");
+        jdbcTemplate.update("UPDATE USER_QUESTS SET status = 'OFFERED', claimed_at = NULL, current_spend = 185000, current_count = 0, expires_at = SYSTIMESTAMP + INTERVAL '7' DAY WHERE id = 'q_food_01'");
+        jdbcTemplate.update("UPDATE USER_QUESTS SET status = 'OFFERED', claimed_at = NULL, current_spend = 120000, current_count = 0, expires_at = SYSTIMESTAMP + INTERVAL '7' DAY WHERE id = 'q_shop_01'");
+        jdbcTemplate.update("UPDATE USER_QUESTS SET status = 'ACTIVE', claimed_at = NULL, current_spend = 0, current_count = 3, expires_at = SYSTIMESTAMP + INTERVAL '7' DAY WHERE id = 'q_daily_s5'");
         jdbcTemplate.update("UPDATE USER_BADGES SET progress_current = 0, is_unlocked = 0, unlocked_at = NULL WHERE user_id = 'usr_01' AND badge_code IN ('bdg_food', 'bdg_shop', 'bdg_split', 'bdg_voucher')");
         jdbcTemplate.update("UPDATE RPG_PROFILES SET rpg_level = 3, xp = 320, next_level_xp = 500, pinned_badge_ids_json = '[\"bdg_starter\",\"bdg_investor\",\"bdg_bifast\"]' WHERE user_id = 'usr_01'");
     }
@@ -213,6 +215,25 @@ class AssistantGamificationWrappedIntegrationTest {
                 .andExpect(jsonPath("$.data.intentType").value("MUTATION_QUERY"))
                 .andExpect(jsonPath("$.data.payload.totalAmount").value(0));
 
+        // 6b. Mutation query that finds rows: the native view query must map created_at (TIMESTAMP WITH TIME ZONE).
+        MvcResult mutationRes = mockMvc.perform(post("/api/v1/assistant/chat")
+                        .header("Authorization", "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"sessionId":"ses_it_01","message":"mutasi bulan ini"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.intentType").value("MUTATION_QUERY"))
+                .andReturn();
+        JsonNode topTransactions = objectMapper.readTree(mutationRes.getResponse().getContentAsString())
+                .path("data").path("payload").path("topTransactions");
+        assertThat(topTransactions.size()).isPositive();
+        JsonNode newestTx = topTransactions.get(0);
+        OffsetDateTime newestCreatedAt = jdbcTemplate.queryForObject(
+                "SELECT created_at FROM v_all_transactions WHERE ledger_entry_id = ?",
+                OffsetDateTime.class, Long.parseLong(newestTx.path("id").asString().substring("tx_".length())));
+        assertThat(newestTx.path("date").asString()).isEqualTo(WibTimeUtil.toIsoWib(newestCreatedAt));
+
         // 7. Spending Anomaly >= 20%: top 3 qualifying categories by increase, matching the SQL oracle
         MvcResult anomalyRes = mockMvc.perform(post("/api/v1/assistant/chat")
                         .header("Authorization", "Bearer " + customerToken)
@@ -325,5 +346,26 @@ class AssistantGamificationWrappedIntegrationTest {
                         .header("Authorization", "Bearer " + customerToken))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.errorCode").value(ErrorCodeEnum.DUPLICATE_TRANSACTION.getCode()));
+
+        // 5. SPEND_CAP pays out only after its period: q_food_01 was just accepted (Rp185rb of Rp300rb) -> 422
+        mockMvc.perform(post("/api/v1/assistant/quests/q_food_01/claim")
+                        .header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().is(422))
+                .andExpect(jsonPath("$.error.message").value(containsString("setelah periodenya berakhir")));
+
+        // A SPEND_CAP whose period is over and stayed under the cap is claimable (a 2020 window has no ledger rows)
+        jdbcTemplate.update("UPDATE USER_QUESTS SET status = 'ACTIVE', created_at = TIMESTAMP '2020-01-01 00:00:00 +07:00', "
+                + "expires_at = TIMESTAMP '2020-01-08 00:00:00 +07:00' WHERE id = 'q_shop_01'");
+        mockMvc.perform(get("/api/v1/assistant/rewards")
+                        .header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.quests[?(@.id == 'q_shop_01')].claimable").value(true))
+                .andExpect(jsonPath("$.data.quests[?(@.id == 'q_food_01')].claimable").value(false));
+        // 495 XP + 150 + 25 (bdg_shop) = 670 >= 500 -> level 4 with 170 XP
+        mockMvc.perform(post("/api/v1/assistant/quests/q_shop_01/claim")
+                        .header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.profile.level").value(4))
+                .andExpect(jsonPath("$.data.profile.xp").value(170));
     }
 }

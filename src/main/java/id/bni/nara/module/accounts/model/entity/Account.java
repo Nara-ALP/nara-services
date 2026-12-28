@@ -1,11 +1,13 @@
 package id.bni.nara.module.accounts.model.entity;
 
 import id.bni.nara.common.constants.CurrencyCodeEnum;
+import id.bni.nara.module.accounts.model.constants.AccountErrorEnum;
 import id.bni.nara.module.accounts.model.constants.AccountStatusEnum;
 import id.bni.nara.module.accounts.model.constants.CardThemeEnum;
 import jakarta.persistence.*;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import lombok.AccessLevel;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -54,6 +56,7 @@ public class Account {
     @NotBlank(message = "Card theme cannot be blank")
     private String cardTheme = CardThemeEnum.ORANGE.getTheme();
 
+    @Setter(AccessLevel.NONE)
     @Column(name = "effective_balance", nullable = false, precision = 18, scale = 2)
     @NotNull(message = "Effective balance cannot be null")
     private BigDecimal effectiveBalance = BigDecimal.ZERO;
@@ -74,5 +77,37 @@ public class Account {
 
     public boolean isPrimaryAccount() {
         return isPrimary != null && isPrimary == 1;
+    }
+
+    public boolean isActiveAccount() {
+        return AccountStatusEnum.ACTIVE.name().equals(this.status);
+    }
+
+    public void initializeBalance(BigDecimal initialBalance) {
+        if (initialBalance == null || initialBalance.compareTo(BigDecimal.ZERO) < 0) {
+            throw AccountErrorEnum.INVALID_INITIAL_BALANCE.toException();
+        }
+        this.effectiveBalance = initialBalance;
+    }
+
+    public BigDecimal debit(BigDecimal amount, OffsetDateTime timestamp) {
+        if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw AccountErrorEnum.INVALID_DEBIT_AMOUNT.toException();
+        }
+        if (this.effectiveBalance.compareTo(amount) < 0) {
+            throw AccountErrorEnum.INSUFFICIENT_EFFECTIVE_BALANCE.toException();
+        }
+        this.effectiveBalance = this.effectiveBalance.subtract(amount);
+        this.updatedAt = timestamp;
+        return this.effectiveBalance;
+    }
+
+    public BigDecimal credit(BigDecimal amount, OffsetDateTime timestamp) {
+        if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw AccountErrorEnum.INVALID_CREDIT_AMOUNT.toException();
+        }
+        this.effectiveBalance = this.effectiveBalance.add(amount);
+        this.updatedAt = timestamp;
+        return this.effectiveBalance;
     }
 }

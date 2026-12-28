@@ -4,6 +4,7 @@ import id.bni.nara.common.util.CategoryMetaCatalog;
 import id.bni.nara.module.gamification.model.dto.response.BadgeItemDto;
 import id.bni.nara.module.gamification.model.dto.response.RewardsWalletDataDto;
 import id.bni.nara.module.gamification.model.dto.response.VoucherItemDto;
+import id.bni.nara.module.transfers.model.constants.TransferLedgerDescriptionEnum;
 import id.bni.nara.module.wrapped.model.Tally;
 import id.bni.nara.module.wrapped.model.constants.PeakHourBucketEnum;
 import id.bni.nara.module.wrapped.model.dto.response.PeakHourPatternDto;
@@ -24,6 +25,24 @@ public class WrappedMapper {
             new TopMerchantDto("Belum ada merchant favorit", 0, 0L, "-");
     private static final TopPartnerDto EMPTY_TOP_PARTNER =
             new TopPartnerDto("Belum ada partner transfer", DEFAULT_PARTNER_BANK, 0, 0L);
+
+    public record Partner(String name, String bank) {}
+
+    /**
+     * Seeded transfers have no TRANSFERS row, so the view hands back the ledger label "BANK · NAME" with no bank.
+     * Split it the way TransferLedgerService writes it instead of labelling every such partner as BNI.
+     */
+    public static Partner toPartner(String counterpartyName, String counterpartyBank, String merchantName) {
+        String name = counterpartyName != null ? counterpartyName : merchantName;
+        if (counterpartyBank != null) {
+            return new Partner(name, counterpartyBank);
+        }
+        String separator = TransferLedgerDescriptionEnum.MERCHANT_SEPARATOR.getValue();
+        int at = name.indexOf(separator);
+        return at > 0
+                ? new Partner(name.substring(at + separator.length()), name.substring(0, at))
+                : new Partner(name, DEFAULT_PARTNER_BANK);
+    }
 
     /** {@code totalExpense} is the month's total DEBIT amount; share is rounded to one decimal. */
     public TopCategoryDto toTopCategoryDto(String categoryCode, Tally tally, long totalExpense) {
@@ -49,7 +68,11 @@ public class WrappedMapper {
 
     public RpgSummaryDto toRpgSummaryDto(RewardsWalletDataDto rewards) {
         int unlockedBadges = (int) rewards.badges().stream().filter(BadgeItemDto::unlocked).count();
-        long voucherSaved = rewards.vouchers().stream().mapToLong(VoucherItemDto::discountAmount).sum();
+        // Only redeemed vouchers saved the user money; unused ones are a promise, not savings.
+        long voucherSaved = rewards.vouchers().stream()
+                .filter(v -> "USED".equals(v.status()))
+                .mapToLong(VoucherItemDto::discountAmount)
+                .sum();
         return new RpgSummaryDto(
                 rewards.profile().level(),
                 rewards.profile().xp(),
@@ -63,7 +86,7 @@ public class WrappedMapper {
     }
 
     public String toPersonalityTagline(RewardsWalletDataDto rewards) {
-        return rewards.profile().financialClass().title() + " · Kebiasaan sehatmu makin konsisten bulan ini!";
+        return rewards.profile().financialClass().title() + " · Begini pola transaksimu bulan ini.";
     }
 
     public TopCategoryDto emptyTopCategory() {

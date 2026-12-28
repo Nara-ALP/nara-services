@@ -118,9 +118,8 @@ public class WrappedService {
                 merchants.computeIfAbsent(merchant, k -> new Tally(category)).add(tx.amount());
             }
             if (OUTGOING_TRANSFER_CATEGORY.equals(category) && merchant != null) {
-                String partnerName = tx.counterpartyName() != null ? tx.counterpartyName() : merchant;
-                String partnerBank = tx.counterpartyBank() != null ? tx.counterpartyBank() : WrappedMapper.DEFAULT_PARTNER_BANK;
-                partners.computeIfAbsent(partnerName, k -> new Tally(partnerBank)).add(tx.amount());
+                WrappedMapper.Partner partner = WrappedMapper.toPartner(tx.counterpartyName(), tx.counterpartyBank(), merchant);
+                partners.computeIfAbsent(partner.name(), k -> new Tally(partner.bank())).add(tx.amount());
             }
         }
 

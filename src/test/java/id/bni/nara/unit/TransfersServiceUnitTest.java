@@ -8,6 +8,7 @@ import id.bni.nara.common.util.WibTimeUtil;
 import id.bni.nara.module.accounts.model.constants.AccountStatusEnum;
 import id.bni.nara.module.accounts.model.entity.Account;
 import id.bni.nara.module.accounts.repository.AccountRepository;
+import id.bni.nara.module.accounts.service.AccountBalanceService;
 import id.bni.nara.module.auth.model.constants.UserStatusEnum;
 import id.bni.nara.module.auth.model.entity.AppUser;
 import id.bni.nara.module.auth.repository.AppUserRepository;
@@ -34,6 +35,7 @@ import id.bni.nara.module.transfers.model.entity.Recipient;
 import id.bni.nara.module.transfers.model.entity.Transfer;
 import id.bni.nara.module.transfers.model.entity.TransferMethod;
 import id.bni.nara.module.transactions.repository.AccountLedgerEntryRepository;
+import id.bni.nara.module.transactions.service.LedgerPostingService;
 import id.bni.nara.module.transfers.repository.BankRepository;
 import id.bni.nara.module.transfers.repository.RecipientRepository;
 import id.bni.nara.module.transfers.repository.TransferDraftRepository;
@@ -113,14 +115,14 @@ class TransfersServiceUnitTest {
                 bankRepository, recipientRepository, accountRepository, appUserRepository, transferMapper
         );
         TransferLedgerService transferLedgerService = new TransferLedgerService(
-                transferStatusHistoryRepository, accountLedgerEntryRepository
+                transferStatusHistoryRepository, new LedgerPostingService(accountLedgerEntryRepository)
         );
         transfersService = new TransfersService(
                 bankRepository,
                 transferMethodRepository,
                 transferDraftRepository,
                 transferRepository,
-                accountRepository,
+                new AccountBalanceService(accountRepository),
                 pinVerificationService,
                 questSyncService,
                 transferRecipientService,
@@ -312,7 +314,7 @@ class TransfersServiceUnitTest {
         source.setUserId("usr_01");
         source.setProductName("BNI Taplus");
         source.setAccountNumber("1000000001");
-        source.setEffectiveBalance(new BigDecimal("1000000.00"));
+        source.initializeBalance(new BigDecimal("1000000.00"));
         when(accountRepository.findByIdAndUserIdForUpdate("acc_01", "usr_01"))
                 .thenReturn(Optional.of(source));
 
@@ -416,7 +418,7 @@ class TransfersServiceUnitTest {
         frozenSource.setId("acc_01");
         frozenSource.setUserId("usr_01");
         frozenSource.setStatus(AccountStatusEnum.FROZEN.name());
-        frozenSource.setEffectiveBalance(new BigDecimal("5000000.00"));
+        frozenSource.initializeBalance(new BigDecimal("5000000.00"));
         when(accountRepository.findByIdAndUserIdForUpdate("acc_01", "usr_01"))
                 .thenReturn(Optional.of(frozenSource));
 
@@ -495,7 +497,7 @@ class TransfersServiceUnitTest {
         source.setId("acc_01");
         source.setUserId("usr_01");
         source.setStatus(AccountStatusEnum.ACTIVE.name());
-        source.setEffectiveBalance(new BigDecimal("50000000.00"));
+        source.initializeBalance(new BigDecimal("50000000.00"));
         source.setDailyTransferLimit(new BigDecimal("10000000.00"));
         when(accountRepository.findByIdAndUserIdForUpdate("acc_01", "usr_01"))
                 .thenReturn(Optional.of(source));
