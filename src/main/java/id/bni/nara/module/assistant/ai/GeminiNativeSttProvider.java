@@ -88,7 +88,7 @@ public class GeminiNativeSttProvider implements VoiceSttProvider {
                     ))
             );
 
-            RestClient client = restClientBuilder.baseUrl(baseUrl).build();
+            RestClient client = restClientBuilder.clone().baseUrl(baseUrl).build();
             String raw = client.post()
                     .uri("/models/{model}:generateContent", model)
                     .header("x-goog-api-key", key.trim())

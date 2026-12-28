@@ -37,15 +37,22 @@ import id.bni.nara.module.wrapped.mapper.WrappedMapper;
 import id.bni.nara.module.wrapped.repository.WrappedSnapshotRepository;
 import id.bni.nara.module.wrapped.repository.WrappedTransactionRepository;
 import id.bni.nara.module.wrapped.service.WrappedService;
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.ConstraintViolationException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
@@ -57,7 +64,9 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.format.DateTimeParseException;
+import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -266,5 +275,47 @@ class BackendAuditFixesUnitTest {
                 });
 
         verifyNoInteractions(pinVerificationService);
+    }
+
+    @Test
+    void globalExceptionHandler_mapsConcurrencyLockMediaTypeAndCleanConstraintViolation() {
+        GlobalExceptionHandler handler = new GlobalExceptionHandler();
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/transfers/execute");
+
+        ResponseEntity<ApiResponse<Void>> optLockRes = handler.handleConcurrencyLockConflict(
+                new ObjectOptimisticLockingFailureException("Account", "acc_01"), request);
+        assertThat(optLockRes.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(optLockRes.getBody()).isNotNull();
+        assertThat(optLockRes.getBody().error().errorCode()).isEqualTo(ErrorCodeEnum.DUPLICATE_TRANSACTION.getCode());
+
+        ResponseEntity<ApiResponse<Void>> pessLockRes = handler.handleConcurrencyLockConflict(
+                new CannotAcquireLockException("ORA-00054"), request);
+        assertThat(pessLockRes.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(pessLockRes.getBody()).isNotNull();
+        assertThat(pessLockRes.getBody().error().errorCode()).isEqualTo(ErrorCodeEnum.DUPLICATE_TRANSACTION.getCode());
+
+        ResponseEntity<ApiResponse<Void>> unsupportedMediaRes = handler.handleMediaTypeNotSupported(
+                new HttpMediaTypeNotSupportedException(MediaType.TEXT_PLAIN, List.of(MediaType.APPLICATION_JSON)),
+                request);
+        assertThat(unsupportedMediaRes.getStatusCode()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        assertThat(unsupportedMediaRes.getBody()).isNotNull();
+        assertThat(unsupportedMediaRes.getBody().error().errorCode()).isEqualTo(ErrorCodeEnum.INVALID_REQUEST_FORMAT.getCode());
+
+        ResponseEntity<ApiResponse<Void>> notAcceptableRes = handler.handleMediaTypeNotAcceptable(
+                new HttpMediaTypeNotAcceptableException(List.of(MediaType.APPLICATION_JSON)),
+                request);
+        assertThat(notAcceptableRes.getStatusCode()).isEqualTo(HttpStatus.NOT_ACCEPTABLE);
+
+        @SuppressWarnings("unchecked")
+        ConstraintViolation<Object> violation = mock(ConstraintViolation.class);
+        when(violation.getMessage()).thenReturn("Ukuran halaman maksimal 200.");
+        ConstraintViolationException cvEx = new ConstraintViolationException(
+                "getTransactionHistory.size: Ukuran halaman maksimal 200.",
+                Set.of(violation)
+        );
+        ResponseEntity<ApiResponse<Void>> cvRes = handler.handleConstraintViolation(cvEx, request);
+        assertThat(cvRes.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(cvRes.getBody()).isNotNull();
+        assertThat(cvRes.getBody().error().message()).isEqualTo("Ukuran halaman maksimal 200.");
     }
 }

@@ -1,6 +1,6 @@
 # Dokumentasi Audit & Pembenahan Prinsip S-O-L-I-D Fase 1 (`nara-services`)
 
-> Dokumen ini merangkum temuan audit, alasan arsitektural, dan solusi **Before vs After** untuk seluruh 5 prinsip **S-O-L-I-D** pada backend `nara-services` mengacu pada [CLEAN_CODE_SOLID_AUDIT_HANDOFF.md](CLEAN_CODE_SOLID_AUDIT_HANDOFF.md) dan konvensi anti-hardcode tim (`model/constants/*Enum.java`, `*ErrorEnum.toException()`, `model/dto/internal/` Java `record`, dan Lombok `@RequiredArgsConstructor`).
+> Dokumen ini merangkum temuan audit, alasan arsitektural, dan solusi **Before vs After** untuk seluruh 5 prinsip **S-O-L-I-D** pada backend `nara-services` mengacu pada standar clean architecture dan konvensi anti-hardcode tim (`model/constants/*Enum.java`, `*ErrorEnum.toException()`, `model/dto/internal/` Java `record`, dan Lombok `@RequiredArgsConstructor`).
 >
 > **Jaminan Kontrak:** **0 migrasi database (Flyway)**, **0 breaking changes API/mobile**, dan **100% menjaga guardrail perbankan** (HITL PIN, `PESSIMISTIC_WRITE`, `@Version`, idempotency, `REQUIRES_NEW`, dan eksekusi NLU di luar transaksi DB).
 

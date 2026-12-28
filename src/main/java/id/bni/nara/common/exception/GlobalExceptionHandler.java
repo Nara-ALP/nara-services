@@ -4,15 +4,22 @@ import id.bni.nara.common.api.ApiResponse;
 import id.bni.nara.common.api.ErrorResponse;
 import id.bni.nara.common.constants.ErrorCodeEnum;
 import id.bni.nara.common.exception.error.BusinessException;
+import jakarta.persistence.OptimisticLockException;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingRequestHeaderException;
@@ -71,9 +78,13 @@ public class GlobalExceptionHandler {
             ConstraintViolationException ex,
             HttpServletRequest request
     ) {
-        String message = (ex.getMessage() != null && !ex.getMessage().isBlank())
-                ? ex.getMessage()
-                : ErrorCodeEnum.VALIDATION_ERROR.getMessage();
+        String message = ex.getConstraintViolations() == null
+                ? ErrorCodeEnum.VALIDATION_ERROR.getMessage()
+                : ex.getConstraintViolations().stream()
+                        .map(ConstraintViolation::getMessage)
+                        .filter(msg -> msg != null && !msg.isBlank())
+                        .findFirst()
+                        .orElse(ErrorCodeEnum.VALIDATION_ERROR.getMessage());
         return buildErrorResponse(ErrorCodeEnum.VALIDATION_ERROR, ErrorCodeEnum.VALIDATION_ERROR.getHttpStatus(),
                 message, null, null, request);
     }
@@ -115,6 +126,56 @@ public class GlobalExceptionHandler {
             HttpServletRequest request
     ) {
         return buildErrorResponse(ErrorCodeEnum.METHOD_NOT_ALLOWED, request);
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMediaTypeNotSupported(
+            HttpMediaTypeNotSupportedException ex,
+            HttpServletRequest request
+    ) {
+        return buildErrorResponse(
+                ErrorCodeEnum.INVALID_REQUEST_FORMAT,
+                HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                "Content-Type tidak didukung untuk endpoint ini.",
+                null,
+                null,
+                request
+        );
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMediaTypeNotAcceptable(
+            HttpMediaTypeNotAcceptableException ex,
+            HttpServletRequest request
+    ) {
+        return buildErrorResponse(
+                ErrorCodeEnum.INVALID_REQUEST_FORMAT,
+                HttpStatus.NOT_ACCEPTABLE,
+                "Format respons yang diminta (Accept header) tidak didukung.",
+                null,
+                null,
+                request
+        );
+    }
+
+    @ExceptionHandler({
+            ObjectOptimisticLockingFailureException.class,
+            OptimisticLockException.class,
+            PessimisticLockingFailureException.class,
+            CannotAcquireLockException.class
+    })
+    public ResponseEntity<ApiResponse<Void>> handleConcurrencyLockConflict(
+            Exception ex,
+            HttpServletRequest request
+    ) {
+        return buildErrorResponse(
+                ErrorCodeEnum.DUPLICATE_TRANSACTION,
+                HttpStatus.CONFLICT,
+                "Transaksi sedang diproses bersamaan. Silakan coba lagi beberapa saat.",
+                null,
+                null,
+                request
+        );
     }
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)

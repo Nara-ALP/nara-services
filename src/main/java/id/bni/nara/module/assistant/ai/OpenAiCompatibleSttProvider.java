@@ -103,7 +103,7 @@ public class OpenAiCompatibleSttProvider implements VoiceSttProvider {
             multipart.add("language", AiProviderDefaultEnum.OPENAI_STT_LANGUAGE.getValue());
             multipart.add("prompt", STT_DOMAIN_PROMPT);
 
-            RestClient client = restClientBuilder.baseUrl(sttUrl).build();
+            RestClient client = restClientBuilder.clone().baseUrl(sttUrl).build();
             String rawResponse = client.post()
                     .uri("/audio/transcriptions")
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + sttKey.trim())

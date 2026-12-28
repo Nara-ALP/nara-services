@@ -46,6 +46,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -263,18 +264,18 @@ public class TransfersService {
         questSyncService.syncQuestProgress(
                 userId, LedgerCategoryCodeEnum.OUTGOING_TRANSFER.name(), executeRequest.amount().longValue());
 
-        notificationService.enqueue(NotificationEventTypeEnum.TRANSFER_SUCCESS, transfer.getId(), userId, Map.of(
-                "refId", transfer.getRefId(),
-                "executedAt", WibTimeUtil.formatDateTimeWib(executedAt),
-                "recipientName", activeDraft.getDestAccountHolderName(),
-                "bankName", activeDraft.getBankName(),
-                "destAccountMasked", AccountMaskingUtil.maskAccountNumber(activeDraft.getDestAccountNumber()),
-                "sourceAccountMasked", AccountMaskingUtil.maskAccountNumber(sourceAccount.getAccountNumber()),
-                "method", methodCode,
-                "amount", executeRequest.amount().toPlainString(),
-                "feeAmount", adminFee.toPlainString(),
-                "totalAmount", totalDebitAmount.toPlainString()
-        ));
+        Map<String, Object> notificationPayload = new LinkedHashMap<>();
+        notificationPayload.put("refId", transfer.getRefId());
+        notificationPayload.put("executedAt", WibTimeUtil.formatDateTimeWib(executedAt));
+        notificationPayload.put("recipientName", activeDraft.getDestAccountHolderName());
+        notificationPayload.put("bankName", activeDraft.getBankName());
+        notificationPayload.put("destAccountMasked", AccountMaskingUtil.maskAccountNumber(activeDraft.getDestAccountNumber()));
+        notificationPayload.put("sourceAccountMasked", AccountMaskingUtil.maskAccountNumber(sourceAccount.getAccountNumber()));
+        notificationPayload.put("method", methodCode);
+        notificationPayload.put("amount", executeRequest.amount().toPlainString());
+        notificationPayload.put("feeAmount", adminFee.toPlainString());
+        notificationPayload.put("totalAmount", totalDebitAmount.toPlainString());
+        notificationService.enqueue(NotificationEventTypeEnum.TRANSFER_SUCCESS, transfer.getId(), userId, notificationPayload);
 
         return transferMapper.toTransferReceiptDataDto(
                 transfer.getRefId(),

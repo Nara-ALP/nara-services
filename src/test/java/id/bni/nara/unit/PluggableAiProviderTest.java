@@ -260,4 +260,54 @@ class PluggableAiProviderTest {
                 .doesNotContain("1000000001", "123456", "budi@bni.co.id", "812-3456-7890")
                 .contains("******001", "pin saya ******", "******890");
     }
+
+    @Test
+    void sharedRestClientBuilderIsClonedAndNeverMutatedAcrossProviders() throws IOException {
+        AtomicReference<String> hitPath = new AtomicReference<>();
+        server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/chat-api/chat/completions", exchange -> {
+            byte[] bytes = "{\"choices\":[{\"message\":{\"content\":\"{\\\"action\\\":\\\"TRANSFER\\\",\\\"confidence\\\":0.9}\"}}]}"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+        server.createContext("/stt-api/audio/transcriptions", exchange -> {
+            byte[] bytes = "{\"text\":\"cek saldo\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+        server.createContext("/original/ping", exchange -> {
+            hitPath.set(exchange.getRequestURI().getPath());
+            byte[] bytes = "ok".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+        server.start();
+
+        String host = "http://localhost:" + server.getAddress().getPort();
+        RestClient.Builder sharedBuilder = RestClient.builder().baseUrl(host + "/original");
+        AiProviderProperties props = new AiProviderProperties(
+                "openai-compatible", host + "/chat-api", "sk-chat", "gpt-4o-mini", 5000,
+                new AiProviderProperties.SttProperties("openai-compatible", host + "/stt-api", "sk-stt", "whisper-1")
+        );
+
+        var chatProvider = new OpenAiCompatibleAiProvider(sharedBuilder, objectMapper, props);
+        var sttProvider = new OpenAiCompatibleSttProvider(sharedBuilder, objectMapper, props);
+
+        assertThat(chatProvider.extractIntent("transfer 50rb ke budi")).isPresent();
+        assertThat(sttProvider.transcribe(new byte[]{1, 2, 3}, "a.m4a", "audio/m4a")).isEqualTo("cek saldo");
+
+        // Shared builder must still point to /original, proving neither provider mutated it
+        String ping = sharedBuilder.build().get().uri("/ping").retrieve().body(String.class);
+        assertThat(ping).isEqualTo("ok");
+        assertThat(hitPath.get()).isEqualTo("/original/ping");
+    }
 }
