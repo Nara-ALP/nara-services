@@ -4,6 +4,7 @@ import id.bni.nara.module.assistant.ai.ExtractedNluIntent;
 import id.bni.nara.module.assistant.model.constants.AssistantIntentOutcomeEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantModelVersionEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantRoutingTierEnum;
+import id.bni.nara.module.assistant.model.constants.PromptGuardrailRejectionReasonEnum;
 import id.bni.nara.module.assistant.model.dto.request.AssistantChatRequest;
 import id.bni.nara.module.assistant.model.dto.response.AssistantChatResponse;
 import id.bni.nara.module.assistant.parser.Tier0IndonesianParser.ParsedAction;
@@ -32,6 +33,7 @@ public class ChatResolutionContext {
     private String ewalletHint;
     private ParsedMutationCriteria mutationCriteria;
     private boolean outOfScopeDetected;
+    private PromptGuardrailRejectionReasonEnum guardrailRejectionReason;
     private ActiveDraft followUpDraft;
     private FollowUpSlots followUpSlots;
     private AssistantChatRequest effectiveRequest;
@@ -57,9 +59,14 @@ public class ChatResolutionContext {
     }
 
     public void applyGuardrailRejection() {
+        applyGuardrailRejection(null);
+    }
+
+    public void applyGuardrailRejection(PromptGuardrailRejectionReasonEnum reason) {
         this.routingTier = AssistantRoutingTierEnum.TIER_0_GATEWAY.name();
         this.modelVersion = AssistantModelVersionEnum.GUARDRAIL_PRE.getVersion();
         this.outOfScopeDetected = true;
+        this.guardrailRejectionReason = reason;
     }
 
     public void applyEdgeReply(AssistantEdgeReply edge) {
@@ -279,6 +286,7 @@ public class ChatResolutionContext {
                 ewalletHint,
                 mutationCriteria,
                 outOfScopeDetected,
+                guardrailRejectionReason,
                 followUpDraft,
                 followUpSlots,
                 confirmationResponse,

@@ -30,7 +30,7 @@ public class ConversationEdgeCases {
 
     public enum Kind {
         NONE, CANCEL, COMPLAINT, DOUBLE_CHARGE, UNRECOGNIZED_TRANSACTION, FUTURE_SCHEDULE, MULTI_AMOUNT, NON_MONEY_OBJECT, ACKNOWLEDGEMENT, GREETING,
-        CONVERSATIONAL_REPAIR,
+        CONVERSATIONAL_REPAIR, BOT_FRUSTRATION, PROFANITY_ABUSE, EMOTIONAL_VENTING,
         PIN_SHARED, PIN_HELP, RISKY_FINANCE, GAME_TOPUP, MONEY_REQUEST, NEGATIVE_AMOUNT, UNSAVED_ACCOUNT_NUMBER, OWN_ACCOUNT_TRANSFER,
         FUTURE_PERIOD
     }
@@ -148,6 +148,39 @@ public class ConversationEdgeCases {
                     + "|(?:aku\\s+|saya\\s+)?(?:gak|ga|gk|nggak|tidak)\\s+(?:paham|ngerti|jelas)\\w*"
                     + "|bingung(?:\\s+(?:nih|deh|banget|sih))?)\\W*$",
             Pattern.CASE_INSENSITIVE);
+    /** Banking/domain keywords that override generic negative-tone classification so valid commands still run. */
+    private static final Pattern ACTIONABLE_BANKING_SIGNAL = Pattern.compile(
+            "\\b(?:transfer(?:in|kan)?|kirim(?:in|kan)?|ngirim(?:in)?|tf(?:in|kan)?|trf(?:in)?|top\\s*-?up"
+                    + "|isi\\s+(?:saldo|ulang|go\\s?pay|ovo|link\\s?aja|e-?wallet)"
+                    + "|go\\s?pay|ovo|link\\s?aja|e-?wallet|ewallet|mutasi|riwayat|pengeluaran\\w*|pemasukan\\w*"
+                    + "|transaksi|saldo|rekening|tabungan|dompet|bengkak|boros|lonjakan|melonjak|anomali|boncos|tekor"
+                    + "|quest|misi|badge|lencana|voucher|reward|hadiah|poin|split\\s*bill|patungan|qris|tapcash|deposito"
+                    + "|kartu\\s+kredit|bni\\s+call|bi\\s*-?fast|gaji|belanja|jajan|tagihan)\\b",
+            Pattern.CASE_INSENSITIVE);
+    /** Harsh criticism or frustration directed at NARA / bot replies (e.g. "lu bego banget", "apasi gajelas"). */
+    private static final Pattern BOT_FRUSTRATION = Pattern.compile(
+            "\\b(?:(?:lu|lo|kamu|km|kau|bot|ai|asisten(?:nya)?|nara|aplikasi(?:nya)?|sistem(?:nya)?)"
+                    + "\\s+(?:ini\\s+|itu\\s+|tuh\\s+)?(?:bego|bodoh|tolol|goblok|idiot|lemot|lambat|sampah|payah|parah|ngaco|ngawur|gajelas|ga\\s*jelas|gak\\s*jelas|nggak\\s*jelas|gak\\s*guna|ga\\s*guna|tidak\\s*berguna|useless|stupid|dumb)\\w*"
+                    + "|(?:bego|bodoh|tolol|goblok|idiot|lemot|sampah|payah|gajelas|ga\\s*jelas|gak\\s*jelas|nggak\\s*jelas|ngawur|stupid|dumb)\\w*"
+                    + "\\s+(?:banget|bgt|amat|parah|sih|nih|deh|lu|lo|kamu|bot|ai|asisten(?:nya)?|aplikasi(?:nya)?|sistem(?:nya)?|jawabannya|nara)\\b"
+                    + "|parah\\s+(?:banget|bgt|amat|sih|nih|deh)?\\s*(?:lu|lo|kamu|bot|ai|asisten(?:nya)?|aplikasi(?:nya)?|sistem(?:nya)?|jawabannya|nara)\\b"
+                    + "|(?:apa(?:an|si|sih)\\s+(?:sih\\s+)?(?:gajelas|ga\\s*jelas|gak\\s*jelas|ngawur|ngaco|ini))"
+                    + "|(?:malah\\s+(?:keluar|jawab|muncul)\\s+(?:itu|yang\\s+lain|aneh|ngaco|salah))"
+                    + "|(?:percuma\\s+(?:nanya|tanya|chat)\\s+(?:kamu|lu|lo|nara|bot))"
+                    + "|(?:kok\\s+(?:lu|lo|kamu|nara|bot)\\s+(?:bego|bodoh|tolol|goblok|lemot|ngaco|parah)))\\b",
+            Pattern.CASE_INSENSITIVE);
+    /** Direct profanity or abusive language without a banking command. */
+    private static final Pattern PROFANITY_ABUSE = Pattern.compile(
+            "\\b(?:anjing|anjg|anjir|anjay|bangsat|bgst|babi|kontol|kntl|memek|mmk|ngentot|ngtd|janc[ou]k|asu"
+                    + "|bajingan|keparat|tai|taik|bacot|goblok|gblk|tolol|tll|bego|bodoh|idiot|brengsek|kampret"
+                    + "|sialan|fuck(?:ing)?|shit|bullshit|bitch|asshole|stupid|dumb)\\b",
+            Pattern.CASE_INSENSITIVE);
+    /** Non-abusive emotional venting without a banking command (e.g. "kesel banget gue", "capek banget"). */
+    private static final Pattern EMOTIONAL_VENTING = Pattern.compile(
+            "\\b(?:kesel|kesal|capek|cape|lelah|stres|stress|badmood|bad\\s+mood|bete|bt|pusing|emosi|frustrasi|sedih|galau|mumet)"
+                    + "\\s+(?:banget|bgt|parah|berat|gue|gua|gw|aku|saya|nih|deh|sih|hari\\s+ini|rasanya)\\b"
+                    + "|\\blagi\\s+(?:badmood|bad\\s+mood|kesel|kesal|stres|stress|capek|galau|bete|emosi)\\b",
+            Pattern.CASE_INSENSITIVE);
     private static final Set<String> GREETING_WORDS = Set.of(
             "halo", "hallo", "hai", "hi", "hello", "hey", "pagi", "siang", "sore", "malam", "selamat",
             "assalamualaikum", "permisi", "kabar");
@@ -203,6 +236,17 @@ public class ConversationEdgeCases {
         }
         if (CONVERSATIONAL_REPAIR.matcher(lower).find()) {
             return Kind.CONVERSATIONAL_REPAIR;
+        }
+        if (!ACTIONABLE_BANKING_SIGNAL.matcher(lower).find()) {
+            if (BOT_FRUSTRATION.matcher(lower).find()) {
+                return Kind.BOT_FRUSTRATION;
+            }
+            if (PROFANITY_ABUSE.matcher(lower).find()) {
+                return Kind.PROFANITY_ABUSE;
+            }
+            if (EMOTIONAL_VENTING.matcher(lower).find()) {
+                return Kind.EMOTIONAL_VENTING;
+            }
         }
         return smallTalk(lower);
     }

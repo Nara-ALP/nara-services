@@ -1,6 +1,7 @@
 package id.bni.nara.module.assistant.model.dto.internal;
 
 import id.bni.nara.module.assistant.model.constants.AssistantIntentOutcomeEnum;
+import id.bni.nara.module.assistant.model.constants.PromptGuardrailRejectionReasonEnum;
 import id.bni.nara.module.assistant.model.dto.request.AssistantChatRequest;
 import id.bni.nara.module.assistant.model.dto.response.AssistantChatResponse;
 import id.bni.nara.module.assistant.parser.Tier0IndonesianParser.ParsedAction;
@@ -23,11 +24,36 @@ public record ResolvedChatIntent(
         String ewalletHint,
         ParsedMutationCriteria mutationCriteria,
         boolean outOfScopeDetected,
+        PromptGuardrailRejectionReasonEnum guardrailRejectionReason,
         ActiveDraft followUpDraft,
         FollowUpSlots followUpSlots,
         AssistantChatResponse confirmationResponse,
         AssistantIntentOutcomeEnum confirmationOutcome
 ) {
+
+    public ResolvedChatIntent(
+            String userId,
+            AssistantChatRequest rawRequest,
+            AssistantChatRequest effectiveRequest,
+            String message,
+            String routingTier,
+            String modelVersion,
+            ParsedAction resolvedAction,
+            Long resolvedAmount,
+            String recipientAlias,
+            String ewalletProvider,
+            String ewalletHint,
+            ParsedMutationCriteria mutationCriteria,
+            boolean outOfScopeDetected,
+            ActiveDraft followUpDraft,
+            FollowUpSlots followUpSlots,
+            AssistantChatResponse confirmationResponse,
+            AssistantIntentOutcomeEnum confirmationOutcome
+    ) {
+        this(userId, rawRequest, effectiveRequest, message, routingTier, modelVersion, resolvedAction,
+                resolvedAmount, recipientAlias, ewalletProvider, ewalletHint, mutationCriteria,
+                outOfScopeDetected, null, followUpDraft, followUpSlots, confirmationResponse, confirmationOutcome);
+    }
 
     public String parentIntentId() {
         return followUpDraft != null ? followUpDraft.intentId() : null;

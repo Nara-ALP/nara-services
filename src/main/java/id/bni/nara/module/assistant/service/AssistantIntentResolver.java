@@ -15,12 +15,14 @@ import id.bni.nara.module.assistant.model.constants.AssistantIntentTypeEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantLlmActionEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantPolicyEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantReplyMessageEnum;
+import id.bni.nara.module.assistant.model.constants.PromptGuardrailRejectionReasonEnum;
 import id.bni.nara.module.assistant.model.constants.RoutingChoiceEnum;
 import id.bni.nara.module.assistant.model.dto.internal.AssistantEdgeReply;
 import id.bni.nara.module.assistant.model.dto.internal.ChatResolutionContext;
 import id.bni.nara.module.assistant.model.dto.internal.ResolvedChatIntent;
 import id.bni.nara.module.assistant.model.dto.request.AssistantChatRequest;
 import id.bni.nara.module.assistant.model.dto.response.AssistantChatResponse;
+import id.bni.nara.module.assistant.parser.FallbackDomainSanityGuard;
 import id.bni.nara.module.assistant.parser.RecipientSlotResolver;
 import id.bni.nara.module.assistant.parser.Tier0IndonesianParser;
 import id.bni.nara.module.assistant.parser.Tier0IndonesianParser.ParsedAction;
@@ -136,8 +138,10 @@ public class AssistantIntentResolver {
     public ResolvedChatIntent resolve(String userId, AssistantChatRequest req) {
         ChatResolutionContext context = new ChatResolutionContext(userId, req);
 
-        if (PromptGuardrail.evaluatePreFilterRejection(context.getMessage()).isPresent()) {
-            context.applyGuardrailRejection();
+        Optional<PromptGuardrailRejectionReasonEnum> guardrailRejection =
+                PromptGuardrail.evaluatePreFilterRejection(context.getMessage());
+        if (guardrailRejection.isPresent()) {
+            context.applyGuardrailRejection(guardrailRejection.get());
             return context.toResolvedIntent();
         }
 
@@ -282,6 +286,10 @@ public class AssistantIntentResolver {
         }
 
         ParsedAction resolvedAction = AssistantLlmActionEnum.toParsedAction(extractedIntent.action());
+        if (!FallbackDomainSanityGuard.hasExpectedSignal(resolvedAction, context.getMessage())) {
+            context.applyLlmOutOfScope(context.getCachedLlmProviderId());
+            return;
+        }
         String recipientAlias = context.getRecipientAlias() != null
                 ? context.getRecipientAlias()
                 : extractedIntent.recipientAlias();

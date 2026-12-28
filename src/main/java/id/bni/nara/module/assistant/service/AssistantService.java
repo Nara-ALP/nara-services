@@ -9,6 +9,7 @@ import id.bni.nara.module.assistant.model.constants.AssistantIdPrefixEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantIntentTypeEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantReplyMessageEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantRoutingTierEnum;
+import id.bni.nara.module.assistant.model.constants.PromptGuardrailRejectionReasonEnum;
 import id.bni.nara.module.assistant.model.dto.internal.IntentDispatchContext;
 import id.bni.nara.module.assistant.model.dto.internal.ResolvedChatIntent;
 import id.bni.nara.module.assistant.model.dto.request.AssistantChatRequest;
@@ -265,7 +266,7 @@ public class AssistantService {
             return new AssistantChatResponse(
                     intentId,
                     AssistantIntentTypeEnum.OUT_OF_SCOPE.name(),
-                    AssistantReplyMessageEnum.OUT_OF_SCOPE.getTemplate(),
+                    resolveOutOfScopeReply(resolved.guardrailRejectionReason()),
                     null
             );
         }
@@ -319,6 +320,17 @@ public class AssistantService {
             return resolved.ewalletProvider();
         }
         return assistantEwalletTopupDraftService.resolveProviderFromAliases(resolved.rawRequest().message()).orElse(null);
+    }
+
+    private static String resolveOutOfScopeReply(PromptGuardrailRejectionReasonEnum reason) {
+        if (reason == null) {
+            return AssistantReplyMessageEnum.OUT_OF_SCOPE.getTemplate();
+        }
+        return switch (reason) {
+            case PRE_FILTER_PROMPT_INJECTION -> AssistantReplyMessageEnum.GUARDRAIL_PROMPT_INJECTION_REPLY.getTemplate();
+            case PRE_FILTER_BLANK, PRE_FILTER_NO_WORDS, PRE_FILTER_GIBBERISH ->
+                    AssistantReplyMessageEnum.GUARDRAIL_UNREADABLE_INPUT_REPLY.getTemplate();
+        };
     }
 
     private String generateIntentId() {

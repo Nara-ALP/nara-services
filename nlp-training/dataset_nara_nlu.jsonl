@@ -3950,3 +3950,76 @@
 {"text": "what is the last episode of one piece", "label": "OUT_OF_SCOPE", "subgroup": "mutation_everyday"}
 {"text": "total penduduk indonesia sekarang berapa", "label": "OUT_OF_SCOPE", "subgroup": "mutation_everyday"}
 {"text": "rekap nilai siswa di excel gimana rumusnya", "label": "OUT_OF_SCOPE", "subgroup": "mutation_everyday"}
+
+{"text": "lu bego banget", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "bego banget sih", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "lu bodoh banget sih", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "kok lu tolol sih", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "ai bodoh gak guna", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "bot gak guna banget sih", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "parah banget lu", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "apasi gajelas", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "ga jelas banget sih jawabannya", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "sampah banget aplikasinya", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "asisten apaan nih bego amat", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "nara lemot banget sih", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "bot tolol malah keluar yang lain", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "gajelas banget nih ai", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "apaan sih ngawur banget", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "malah jawab yang aneh aneh", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "payah banget sistemnya", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "percuma nanya kamu gak ngerti", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "beneran gak nyambung banget", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "stupid bot useless", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "dumb assistant", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "kok jawabannya aneh banget sih", "label": "OUT_OF_SCOPE", "subgroup": "oos_bot_feedback"}
+{"text": "dasar goblok lu", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "goblok banget sih", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "tolol banget sih lu", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "anjing lu", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "anjing banget sih", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "bangsat lu", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "dasar bangsat", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "bacot lu", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "banyak bacot banget", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "kampret banget deh", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "brengsek banget sih", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "bajingan lu", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "tai kucing lu", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "asu tenan", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "jancok lah", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "idiot banget sih", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "bego ah kesel", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "bodoh amat lah", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "anjir apaan sih lu", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "keparat banget", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "fuck you", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "bullshit banget", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "babi lu", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "kontol lah", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "gila lu ya", "label": "OUT_OF_SCOPE", "subgroup": "oos_profanity_abuse"}
+{"text": "kesel banget gue hari ini", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "capek banget rasanya", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "panas banget cuaca siang ini", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "macet parah banget jalanan", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "bosen banget di rumah terus", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "aneh banget sih hari ini", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "pusing banget kepala gue", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "stres banget kerjaan numpuk", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "bete banget sama situasi ini", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "parah banget macetnya", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "parah sih ini cuacanya", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "gila parah banget hujan deres", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "seriusan banget gak sih", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "gabut banget sore ini", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "males banget keluar rumah", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "kocak banget sumpah", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "ribet banget hidup ini", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "ngantuk banget asli", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "sedih banget nonton filmnya", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "keren banget pemandangannya", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "gajelas banget orangnya", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "apasi ini aneh banget", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "nyebelin banget dah", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "lelah banget fisik dan mental", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
+{"text": "emosi banget gue seharian", "label": "OUT_OF_SCOPE", "subgroup": "oos_intensifier_slang"}
