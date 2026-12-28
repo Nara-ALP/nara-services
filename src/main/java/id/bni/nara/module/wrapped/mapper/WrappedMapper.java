@@ -68,7 +68,11 @@ public class WrappedMapper {
 
     public RpgSummaryDto toRpgSummaryDto(RewardsWalletDataDto rewards) {
         int unlockedBadges = (int) rewards.badges().stream().filter(BadgeItemDto::unlocked).count();
-        long voucherSaved = rewards.vouchers().stream().mapToLong(VoucherItemDto::discountAmount).sum();
+        // Only redeemed vouchers saved the user money; unused ones are a promise, not savings.
+        long voucherSaved = rewards.vouchers().stream()
+                .filter(v -> "USED".equals(v.status()))
+                .mapToLong(VoucherItemDto::discountAmount)
+                .sum();
         return new RpgSummaryDto(
                 rewards.profile().level(),
                 rewards.profile().xp(),
@@ -82,7 +86,7 @@ public class WrappedMapper {
     }
 
     public String toPersonalityTagline(RewardsWalletDataDto rewards) {
-        return rewards.profile().financialClass().title() + " · Kebiasaan sehatmu makin konsisten bulan ini!";
+        return rewards.profile().financialClass().title() + " · Begini pola transaksimu bulan ini.";
     }
 
     public TopCategoryDto emptyTopCategory() {

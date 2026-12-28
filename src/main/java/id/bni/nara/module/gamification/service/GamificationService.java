@@ -26,6 +26,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
@@ -37,6 +38,8 @@ public class GamificationService {
 
     private static final int QUEST_CLAIM_XP = 150;
     private static final int BADGE_UNLOCK_XP = 25;
+    // shortcut: streak caps at this many days, widen the window if longer streaks ever matter
+    private static final int STREAK_LOOKBACK_DAYS = 60;
     private static final String DEFAULT_BADGE_TITLE = "Lencana Spesial";
     private static final String SPEND_CAP = "SPEND_CAP";
     /** Shown to the app only; the DB status CHECK has no EXPIRED, so it is derived from expires_at on read. */
@@ -319,10 +322,36 @@ public class GamificationService {
                 toInt(profile.getRpgLevel()),
                 toInt(profile.getXp()),
                 toInt(profile.getNextLevelXp()),
-                toInt(profile.getStreakDays()),
+                currentStreak(userId),
                 pinned,
                 financialClassMeta(String.valueOf(profile.getFinancialClassCode()))
         );
+    }
+
+    private int currentStreak(String userId) {
+        LocalDate today = WibTimeUtil.nowWib().toLocalDate();
+        List<LocalDate> days = rpgProfileRepository
+                .findActiveDaysWibSince(userId, WibTimeUtil.nowWib().minusDays(STREAK_LOOKBACK_DAYS))
+                .stream().map(LocalDate::parse).toList();
+        return countStreak(days, today);
+    }
+
+    /**
+     * Consecutive WIB days with activity, counted back from today; a streak whose last day was
+     * yesterday is still alive (the user can extend it today). {@code daysDesc} must be newest first.
+     */
+    public static int countStreak(List<LocalDate> daysDesc, LocalDate today) {
+        if (daysDesc.isEmpty() || daysDesc.getFirst().isBefore(today.minusDays(1))) {
+            return 0;
+        }
+        int streak = 1;
+        for (int i = 1; i < daysDesc.size(); i++) {
+            if (!daysDesc.get(i).equals(daysDesc.get(i - 1).minusDays(1))) {
+                break;
+            }
+            streak++;
+        }
+        return streak;
     }
 
     private List<BadgeItemDto> loadBadges(String userId) {
