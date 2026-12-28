@@ -213,7 +213,7 @@
       "gimana cara cek kebocoran pengeluaran"
     ],
     "keywords": ["deteksi anomali", "pengeluaran boros", "lonjakan 20", "rata rata 4 bulan", "kebocoran pengeluaran"],
-    "answer": "NARA mendeteksi anomali secara deterministik dengan membandingkan pengeluaranmu per kategori bulan ini terhadap rata-rata 4 bulan sebelumnya. Jika ada kategori yang naik >= 20%, NARA akan menandainya dan menyarankan Quest hemat. Coba ketik \"aku boros gak bulan ini?\" untuk langsung mengecek.",
+    "answer": "NARA mendeteksi anomali secara deterministik dengan membandingkan pengeluaranmu per kategori bulan ini terhadap rata-rata 4 bulan sebelumnya. Jika ada kategori yang naik >= 20%, NARA akan menandainya dan menawarkan quest batas belanja. Coba ketik \"aku boros gak bulan ini?\" untuk langsung mengecek.",
     "shortcutMenus": ["FINANCIAL_RECAP"]
   },
   {

@@ -148,7 +148,7 @@ public enum AssistantReplyMessageEnum {
     ANALYTICS_ANOMALY_CONTROLLED(
             "Pengeluaran bulan %s masih aman terkendali di bawah lonjakan +20%% vs rata-rata 4 bulan."),
     ANALYTICS_ANOMALY_DETECTED(
-            "Terdeteksi %d kategori pengeluaran naik >= 20%% pada %s. Kamu bisa ambil Quest hemat di bawah untuk mengontrolnya!"),
+            "Terdeteksi %d kategori pengeluaran naik >= 20%% pada %s. Kalau mau jaga belanja, ambil quest batas belanja di bawah."),
     ANALYTICS_QUEST_PROGRESS_SUMMARY(
             "Kamu berada di Level %d (%d Healthy XP) dengan %d lencana terbuka dan %d voucher aktif.");
 

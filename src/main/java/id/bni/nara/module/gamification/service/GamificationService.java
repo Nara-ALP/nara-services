@@ -241,11 +241,11 @@ public class GamificationService {
     private static String claimRejection(UserQuest quest, OffsetDateTime now) {
         if (SPEND_CAP.equals(quest.getQuestType())) {
             if (!isExpired(quest, now)) {
-                return "Quest hemat baru bisa diklaim setelah periodenya berakhir ("
+                return "Quest batas belanja baru bisa diklaim setelah periodenya berakhir ("
                         + WibTimeUtil.formatShortDate(quest.getExpiresAt()) + ").";
             }
             if (toLong(quest.getCurrentSpend()) > toLong(quest.getTargetLimit())) {
-                return "Pengeluaran sudah melebihi batas hemat quest ini.";
+                return "Pengeluaran sudah melebihi batas belanja quest ini.";
             }
             return null;
         }
