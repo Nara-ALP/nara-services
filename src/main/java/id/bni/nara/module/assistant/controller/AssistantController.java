@@ -2,6 +2,7 @@ package id.bni.nara.module.assistant.controller;
 
 import id.bni.nara.common.api.ApiResponse;
 import id.bni.nara.common.security.AuthPrincipal;
+import id.bni.nara.common.util.ClientIpResolver;
 import id.bni.nara.module.assistant.model.constants.AssistantChannelEnum;
 import id.bni.nara.module.assistant.model.constants.AssistantErrorEnum;
 import id.bni.nara.module.assistant.model.dto.request.AssistantChatRequest;
@@ -105,7 +106,7 @@ public class AssistantController {
                 idempotencyKey,
                 executeRequest,
                 authenticatedUser.sessionId(),
-                httpServletRequest.getRemoteAddr()
+                ClientIpResolver.resolve(httpServletRequest)
         ));
     }
 

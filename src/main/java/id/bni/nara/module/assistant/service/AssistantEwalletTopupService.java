@@ -36,6 +36,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
@@ -128,16 +129,16 @@ public class AssistantEwalletTopupService {
         );
         questSyncService.syncQuestProgress(userId, LedgerCategoryCodeEnum.TOPUP.name(), executeRequest.amount());
 
-        notificationService.enqueue(NotificationEventTypeEnum.EWALLET_TOPUP_SUCCESS, topupId, userId, Map.of(
-                "refId", refId,
-                "executedAt", WibTimeUtil.formatDateTimeWib(executedAt),
-                "provider", targetWallet.getProviderCode(),
-                "walletNumberMasked", AccountMaskingUtil.maskAccountNumber(targetWallet.getPhoneNumber()),
-                "sourceAccountMasked", AccountMaskingUtil.maskAccountNumber(sourceAccount.getAccountNumber()),
-                "amount", requestedAmount.toPlainString(),
-                "feeAmount", feeAmount.toPlainString(),
-                "totalAmount", totalAmount.toPlainString()
-        ));
+        Map<String, Object> notificationPayload = new LinkedHashMap<>();
+        notificationPayload.put("refId", refId);
+        notificationPayload.put("executedAt", WibTimeUtil.formatDateTimeWib(executedAt));
+        notificationPayload.put("provider", targetWallet.getProviderCode());
+        notificationPayload.put("walletNumberMasked", AccountMaskingUtil.maskAccountNumber(targetWallet.getPhoneNumber()));
+        notificationPayload.put("sourceAccountMasked", AccountMaskingUtil.maskAccountNumber(sourceAccount.getAccountNumber()));
+        notificationPayload.put("amount", requestedAmount.toPlainString());
+        notificationPayload.put("feeAmount", feeAmount.toPlainString());
+        notificationPayload.put("totalAmount", totalAmount.toPlainString());
+        notificationService.enqueue(NotificationEventTypeEnum.EWALLET_TOPUP_SUCCESS, topupId, userId, notificationPayload);
 
         log.info("[AssistantTopup] Executed topupId={}, refId={}, provider={}, amount={}, fee={}",
                 topupId, refId, targetWallet.getProviderCode(), requestedAmount, feeAmount);

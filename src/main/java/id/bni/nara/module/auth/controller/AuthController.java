@@ -2,6 +2,7 @@ package id.bni.nara.module.auth.controller;
 
 import id.bni.nara.common.api.ApiResponse;
 import id.bni.nara.common.security.AuthPrincipal;
+import id.bni.nara.common.util.ClientIpResolver;
 import id.bni.nara.module.auth.model.dto.request.BiometricEnrollRequest;
 import id.bni.nara.module.auth.model.dto.request.BiometricLoginRequest;
 import id.bni.nara.module.auth.model.dto.request.LoginRequest;
@@ -44,7 +45,7 @@ public class AuthController {
             @Valid @RequestBody LoginRequest request,
             HttpServletRequest httpRequest
     ) {
-        return ApiResponse.success(authService.login(request, clientIp(httpRequest)));
+        return ApiResponse.success(authService.login(request, ClientIpResolver.resolve(httpRequest)));
     }
 
     @PostMapping("/biometric")
@@ -59,7 +60,7 @@ public class AuthController {
             @Valid @RequestBody BiometricLoginRequest request,
             HttpServletRequest httpRequest
     ) {
-        return ApiResponse.success(authService.biometricLogin(request, clientIp(httpRequest)));
+        return ApiResponse.success(authService.biometricLogin(request, ClientIpResolver.resolve(httpRequest)));
     }
 
     @PostMapping("/biometric/enroll")
@@ -69,7 +70,7 @@ public class AuthController {
             @Valid @RequestBody BiometricEnrollRequest request,
             HttpServletRequest httpRequest
     ) {
-        authService.enrollBiometric(principal.userId(), request, clientIp(httpRequest));
+        authService.enrollBiometric(principal.userId(), request, ClientIpResolver.resolve(httpRequest));
         return ApiResponse.success(null);
     }
 
@@ -85,7 +86,7 @@ public class AuthController {
             @Valid @RequestBody RefreshTokenRequest request,
             HttpServletRequest httpRequest
     ) {
-        return ApiResponse.success(authService.refresh(request, clientIp(httpRequest)));
+        return ApiResponse.success(authService.refresh(request, ClientIpResolver.resolve(httpRequest)));
     }
 
     @PostMapping("/logout")
@@ -94,15 +95,7 @@ public class AuthController {
             @AuthenticationPrincipal AuthPrincipal principal,
             HttpServletRequest httpRequest
     ) {
-        authService.logout(principal, clientIp(httpRequest));
+        authService.logout(principal, ClientIpResolver.resolve(httpRequest));
         return ApiResponse.success(null);
-    }
-
-    private String clientIp(HttpServletRequest req) {
-        String forwarded = req.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            return forwarded.split(",")[0].trim();
-        }
-        return req.getRemoteAddr();
     }
 }

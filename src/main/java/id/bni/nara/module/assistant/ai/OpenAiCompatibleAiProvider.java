@@ -85,7 +85,7 @@ public class OpenAiCompatibleAiProvider implements LlmNluProvider {
         }
         try {
             String baseUrl = trimTrailingSlash(props.baseUrl());
-            RestClient client = restClientBuilder.baseUrl(baseUrl).build();
+            RestClient client = restClientBuilder.clone().baseUrl(baseUrl).build();
             String model = (props.chatModel() != null && !props.chatModel().isBlank())
                     ? props.chatModel()
                     : AiProviderDefaultEnum.OPENAI_CHAT_MODEL.getValue();

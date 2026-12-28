@@ -86,7 +86,7 @@ public class AdminUserQueryRepository {
 
     private static String activePinLock(ResultSet rs) throws SQLException {
         OffsetDateTime lockedUntil = rs.getObject("pin_locked_until", OffsetDateTime.class);
-        if (lockedUntil == null || !lockedUntil.isAfter(OffsetDateTime.now())) {
+        if (lockedUntil == null || !lockedUntil.isAfter(WibTimeUtil.nowWib())) {
             return null;
         }
         return WibTimeUtil.toIsoWib(lockedUntil);
